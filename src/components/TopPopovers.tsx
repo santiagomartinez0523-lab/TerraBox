@@ -3,6 +3,7 @@ import {
   Camera,
   Cloud,
   Crosshair,
+  Download,
   Flag,
   FolderOpen,
   Globe,
@@ -152,6 +153,8 @@ interface SaveLoadPopoverProps {
   hasSave: boolean;
   showBorders: boolean;
   showClouds: boolean;
+  canInstallPWA?: boolean;
+  onInstallPWA?: () => void;
   onSaveWorld: () => void;
   onLoadWorld: () => void;
   onScreenshot: () => void;
@@ -166,6 +169,8 @@ export const SaveLoadPopover: React.FC<SaveLoadPopoverProps> = React.memo(
     hasSave,
     showBorders,
     showClouds,
+    canInstallPWA,
+    onInstallPWA,
     onSaveWorld,
     onLoadWorld,
     onScreenshot,
@@ -302,6 +307,23 @@ export const SaveLoadPopover: React.FC<SaveLoadPopoverProps> = React.memo(
             <Crosshair className="h-3.5 w-3.5 shrink-0 text-[#f8d264]" />
             <span className="font-medium">Centrar mapa (R)</span>
           </button>
+
+          {canInstallPWA && onInstallPWA && (
+            <>
+              <div className="my-1 h-[2px] w-full bg-[#0c111a]" aria-hidden="true" />
+              <button
+                type="button"
+                onClick={() => {
+                  onInstallPWA();
+                  onClose();
+                }}
+                className="pixel-btn-primary flex h-8 w-full items-center justify-center gap-2 px-2.5 text-xs font-pixel cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5 shrink-0" />
+                <span>Instalar App</span>
+              </button>
+            </>
+          )}
         </div>
       </aside>
     );

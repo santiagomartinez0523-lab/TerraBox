@@ -806,7 +806,7 @@ export class CivSimulation {
       }
       return false;
     }
-    const unit = this.createUnit(targetKingdom, x, y, 'villager', currentYear);
+    const unit = this.createUnit(world, targetKingdom, x, y, currentYear, false);
     this.blessUnit(unit);
     world.entities.push(unit);
     this.recomputeKingdomMetrics(world);

@@ -145,7 +145,7 @@ const TOOL_PARTICLE_COLORS: Record<string, string[]> = {
   divine_magnet: ['#38bdf8', '#7dd3fc', '#e0f2fe'],
   madness: ['#c084fc', '#e879f9', '#7e22ce'],
   blessing_shield: ['#fde047', '#fef08a', '#ffffff'],
-  infinity_coin: ['#fbbf24', '#fde047', '#f59e0b'],
+  destiny_scale: ['#fbbf24', '#fde047', '#f59e0b'],
   grey_goo: ['#94a3b8', '#cbd5e1', '#475569'],
 };
 
@@ -228,6 +228,12 @@ export class WorldEngine {
 
   // Input state (isolated from React)
   private heldKeys = new Set<string>();
+  private panMode = false;
+  private activePointers = new Map<number, { x: number; y: number }>();
+  private isPinching = false;
+  private pinchPrevDist = 0;
+  private pinchPrevMidX = 0;
+  private pinchPrevMidY = 0;
   private isSpaceHeld = false;
   private isPainting = false;
   private isPanning = false;
@@ -739,12 +745,49 @@ export class WorldEngine {
     this.updateCursorMode();
   }
 
+  public setPanMode(enabled: boolean): void {
+    this.panMode = enabled;
+    if (enabled && this.isPainting) {
+      this.isPainting = false;
+      this.lastPaintTileX = -1;
+      this.lastPaintTileY = -1;
+    }
+    if (enabled && this.magnetActive) {
+      this.releaseDivineMagnet();
+    }
+    this.updateCursorMode();
+  }
+
+  public setVirtualKey(code: string, pressed: boolean): void {
+    if (pressed) {
+      this.heldKeys.add(code);
+    } else {
+      this.heldKeys.delete(code);
+    }
+  }
+
+  public setTitanLaserActive(active: boolean): void {
+    if (!this.crabzilla) return;
+    this.crabzilla.laserActive = active;
+    if (active) {
+      // Aim ahead of the titan if no pointer target was explicitly moved recently
+      this.crabzilla.laserTargetX = Math.max(
+        2,
+        Math.min(this.world.width - 3, this.crabzilla.x + this.crabzilla.facing * 18)
+      );
+      this.crabzilla.laserTargetY = Math.max(
+        2,
+        Math.min(this.world.height - 3, this.crabzilla.y + 4)
+      );
+    }
+  }
+
   public exitCrabzilla(): void {
     if (!this.crabzilla) return;
     const { x, y } = this.crabzilla;
     this.crabzilla = null;
     this.isPainting = false;
-    soundEngine.playCrabzillaRoar();
+    soundEngine.playMagmaTitanRoar();
     this.shockwaves.push({
       x,
       y,
@@ -1142,7 +1185,7 @@ export class WorldEngine {
     }
     if (this.isPanning) {
       this.onCursorModeChange('grabbing');
-    } else if (this.isSpaceHeld) {
+    } else if (this.isSpaceHeld || this.panMode) {
       this.onCursorModeChange('grab');
     } else if (this.activeTool === 'inspect') {
       this.onCursorModeChange('inspect');
@@ -1163,7 +1206,35 @@ export class WorldEngine {
     this.pointerInside = true;
     this.onCanvasPointerDown?.();
 
-    if (e.button === 2 || e.button === 1 || (e.button === 0 && this.isSpaceHeld)) {
+    this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    // Multi-touch (2 fingers): pinch-to-zoom + pan smoothly, cancelling any active stroke
+    if (this.activePointers.size >= 2) {
+      e.preventDefault();
+      if (this.isPainting) {
+        this.isPainting = false;
+        this.lastPaintTileX = -1;
+        this.lastPaintTileY = -1;
+      }
+      if (this.magnetActive) {
+        this.releaseDivineMagnet();
+      }
+      this.isPanning = false;
+      this.isPinching = true;
+      const pts = Array.from(this.activePointers.values());
+      this.pinchPrevDist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+      this.pinchPrevMidX = (pts[0].x + pts[1].x) * 0.5;
+      this.pinchPrevMidY = (pts[0].y + pts[1].y) * 0.5;
+      this.canvas.setPointerCapture(e.pointerId);
+      this.updateCursorMode();
+      return;
+    }
+
+    if (
+      e.button === 2 ||
+      e.button === 1 ||
+      (e.button === 0 && (this.isSpaceHeld || (this.panMode && !this.crabzilla)))
+    ) {
       e.preventDefault();
       this.isPanning = true;
       this.panLastClientX = e.clientX;
@@ -1182,7 +1253,7 @@ export class WorldEngine {
       this.hoverTileX = tx;
       this.hoverTileY = ty;
 
-      // When piloting Crabzilla, holding left-click fires twin converging lasers!
+      // When piloting the Magma Titan, holding left-click / touch fires twin converging lava beams!
       if (this.crabzilla) {
         this.isPainting = true;
         this.crabzilla.laserActive = true;
@@ -1218,6 +1289,43 @@ export class WorldEngine {
 
   private onPointerMove = (e: PointerEvent): void => {
     this.pointerInside = true;
+
+    if (this.activePointers.has(e.pointerId)) {
+      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    if (this.isPinching && this.activePointers.size >= 2) {
+      const pts = Array.from(this.activePointers.values());
+      const dist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+      const midX = (pts[0].x + pts[1].x) * 0.5;
+      const midY = (pts[0].y + pts[1].y) * 0.5;
+
+      const rect = this.canvas.getBoundingClientRect();
+      const sx = midX - rect.left;
+      const sy = midY - rect.top;
+
+      const dx = midX - this.pinchPrevMidX;
+      const dy = midY - this.pinchPrevMidY;
+      this.cameraFocusTarget = null;
+      this.camera.x -= dx / this.camera.zoom;
+      this.camera.y -= dy / this.camera.zoom;
+
+      const scale = dist / Math.max(10, this.pinchPrevDist);
+      const beforeWx = (sx - this.viewW / 2) / this.camera.zoom + this.camera.x;
+      const beforeWy = (sy - this.viewH / 2) / this.camera.zoom + this.camera.y;
+      const minZoom = this.getMinZoom();
+      const newZoom = Math.max(minZoom, Math.min(36, this.camera.zoom * scale));
+      this.camera.zoom = newZoom;
+      this.camera.targetZoom = newZoom;
+      this.camera.x = beforeWx - (sx - this.viewW / 2) / newZoom;
+      this.camera.y = beforeWy - (sy - this.viewH / 2) / newZoom;
+      this.clampCamera();
+
+      this.pinchPrevDist = dist;
+      this.pinchPrevMidX = midX;
+      this.pinchPrevMidY = midY;
+      return;
+    }
 
     if (this.isPanning) {
       const dx = e.clientX - this.panLastClientX;
@@ -1258,6 +1366,10 @@ export class WorldEngine {
   };
 
   private onPointerUp = (e: PointerEvent): void => {
+    this.activePointers.delete(e.pointerId);
+    if (this.isPinching && this.activePointers.size < 2) {
+      this.isPinching = false;
+    }
     if (this.isPanning) {
       this.isPanning = false;
       this.updateCursorMode();
@@ -1349,6 +1461,8 @@ export class WorldEngine {
 
   private onWindowBlur = (): void => {
     this.heldKeys.clear();
+    this.activePointers.clear();
+    this.isPinching = false;
     this.isSpaceHeld = false;
     this.isPanning = false;
     this.isPainting = false;
@@ -1581,9 +1695,9 @@ export class WorldEngine {
         this.creatureCallbacks
       );
       this.emitHudSnapshot();
-    } else if (tool === 'spawn_crabzilla') {
+    } else if (tool === 'spawn_magma_titan') {
       this.spawnCrabzillaAt(wx, wy);
-    } else if (tool === 'infinity_coin') {
+    } else if (tool === 'destiny_scale') {
       this.triggerInfinityCoin();
     } else if (tool === 'provoke_war') {
       this.civSim.provokeWarAt(this.world, cx, cy, this.civCallbacks);
@@ -3444,7 +3558,7 @@ export class WorldEngine {
         this.civSim.markIslandsDirty();
       }
       if (tool === 'grey_goo') {
-        soundEngine.playGreyGooPulse();
+        soundEngine.playNanobotPulse();
         this.spawnBrushParticles(cx + 0.5, cy + 0.5, radius, tool);
       } else if (tool !== 'rain') {
         soundEngine.playBrushStroke(tool);
@@ -4210,7 +4324,7 @@ export class WorldEngine {
     const inspKey = inspection
       ? `${inspection.kind}:${inspection.id}:${inspection.hp}:${inspection.population}:${inspection.wood}:${inspection.enemyNames.length}:${inspection.kills ?? 0}:${inspection.isKing ? 1 : 0}:${inspection.traits?.length ?? 0}:${inspection.loyalty ?? 100}:${inspection.allianceName ?? ''}:${inspection.kingId ?? 0}`
       : 'none';
-    const nextKey = `${year}|${totalPopulation}|${kingdomCount}|${w}x${h}|${crabzillaActive ? 1 : 0}|${inspKey}`;
+    const nextKey = `${year}|${totalPopulation}|${kingdomCount}|${w}x${h}|${this.world.worldAge}|${this.world.ageLocked ? 1 : 0}|${crabzillaActive ? 1 : 0}|${inspKey}`;
 
     if (!force && !hasNewEvents && nextKey === this.lastHudKey) {
       return;
@@ -4235,9 +4349,11 @@ export class WorldEngine {
       worldWidth: w,
       worldHeight: h,
       worldSizeId: this.world.sizeId,
+      worldAge: this.world.worldAge,
+      ageLocked: this.world.ageLocked,
       inspection,
       newEvents,
-      crabzillaActive,
+      titanActive: crabzillaActive,
     });
   }
 
@@ -7343,15 +7459,15 @@ export class WorldEngine {
     this.flashColor = '#fde047';
     this.flashAlpha = 0.72;
     this.shakeIntensity = Math.max(this.shakeIntensity, 7.5);
-    soundEngine.playInfinityCoin();
+    soundEngine.playDestinyScale();
 
     this.civSim.recomputeKingdomMetrics(this.world);
     this.territoryDirty = true;
 
     const msg =
       removeCount > 0
-        ? `La Moneda de Thanos desintegró al 50% de la vida (${removeCount} seres)`
-        : 'La Moneda de Thanos brilló sobre un mundo sin criaturas vivas';
+        ? `La Balanza del Destino desintegró al 50% de la vida (${removeCount} seres)`
+        : 'La Balanza del Destino brilló sobre un mundo sin criaturas vivas';
     this.emitWorldEvent(msg, '#fbbf24', this.camera.x, this.camera.y, true);
     this.emitHudSnapshot(true);
   }
@@ -7513,7 +7629,7 @@ export class WorldEngine {
         this.territoryDirty = true;
       }
       if (nextCount > 0 && Math.random() < 0.35) {
-        soundEngine.playGreyGooPulse();
+        soundEngine.playNanobotPulse();
       }
     }
   }
@@ -7668,8 +7784,8 @@ export class WorldEngine {
       color: '#ef4444',
     });
     this.shakeIntensity = Math.max(this.shakeIntensity, 9);
-    soundEngine.playCrabzillaRoar();
-    this.emitWorldEvent('¡Crabzilla ha emergido para arrasar el mundo!', '#ef4444', cx, cy, true);
+    soundEngine.playMagmaTitanRoar();
+    this.emitWorldEvent('¡El Titán de Magma ha emergido de las profundidades!', '#f97316', cx, cy, true);
     this.emitHudSnapshot(true);
   }
 
@@ -7872,7 +7988,7 @@ export class WorldEngine {
     }
 
     this.shakeIntensity = Math.max(this.shakeIntensity, 2.4);
-    soundEngine.playCrabzillaLaser();
+    soundEngine.playMagmaTitanLaser();
   }
 
   private drawFlyingUfos(
@@ -8007,68 +8123,72 @@ export class WorldEngine {
     ctx.fillStyle = 'rgba(8, 12, 20, 0.48)';
     ctx.fillRect(sx - px * 6, sy + px, px * 12, px * 3);
 
-    // 6 Scuttling articulated crimson crab legs (3 left, 3 right)
-    ctx.fillStyle = '#7f1d1d';
-    for (let side = -1; side <= 1; side += 2) {
-      for (let leg = 0; leg < 3; leg++) {
-        const swing = Math.round(Math.sin(crab.legPhase + leg * 2.1 + side) * px * 0.8);
-        const lx = sx + side * (px * 4 + leg * px);
-        const ly = sy - px + leg * px + swing;
-        ctx.fillStyle = '#090d14';
-        ctx.fillRect(lx - 1, ly - 1, px * 2 + 2, px + 2);
-        ctx.fillStyle = '#991b1b';
-        ctx.fillRect(lx, ly, px * 2, px);
-        ctx.fillStyle = '#dc2626';
-        ctx.fillRect(lx + (side > 0 ? px : 0), ly + px, px, px);
-      }
-    }
-
-    // Giant Armored Pixel-Art Carapace Shell
-    const bodyY = sy - px * 4 + bob;
-    ctx.fillStyle = '#090d14';
-    ctx.fillRect(sx - px * 5 - 2, bodyY - px - 2, px * 10 + 4, px * 5 + 4);
-    ctx.fillStyle = '#b91c1c';
-    ctx.fillRect(sx - px * 5, bodyY - px, px * 10, px * 5);
-    ctx.fillStyle = '#dc2626';
-    ctx.fillRect(sx - px * 4, bodyY - px * 2, px * 8, px * 4);
-    // Segmented dorsal armor highlights
-    ctx.fillStyle = '#ef4444';
-    ctx.fillRect(sx - px * 3, bodyY - px * 2, px * 6, px * 2);
-    ctx.fillStyle = '#f87171';
-    ctx.fillRect(sx - px * 2, bodyY - px * 2, px * 4, px);
-    // Dark spiked ridges on shell
-    ctx.fillStyle = '#450a0a';
-    ctx.fillRect(sx - px * 3, bodyY + px, px * 6, px);
-
-    // Eyestalks & fierce glowing yellow kaiju eyes
-    ctx.fillStyle = '#dc2626';
-    ctx.fillRect(sx - px * 2, bodyY - px * 4, px, px * 2);
-    ctx.fillRect(sx + px, bodyY - px * 4, px, px * 2);
-    ctx.fillStyle = '#090d14';
-    ctx.fillRect(sx - px * 2 - 1, bodyY - px * 5 - 1, px + 2, px + 2);
-    ctx.fillRect(sx + px - 1, bodyY - px * 5 - 1, px + 2, px + 2);
-    ctx.fillStyle = '#fde047';
-    ctx.fillRect(sx - px * 2, bodyY - px * 5, px, px);
-    ctx.fillRect(sx + px, bodyY - px * 5, px, px);
-
-    // Twin Giant Raised Pincers (left & right claws)
-    const clawL = { x: sx - px * 6, y: bodyY - px * 2 };
-    const clawR = { x: sx + px * 5, y: bodyY - px * 2 };
-
-    const drawClaw = (cx: number, cy: number) => {
+    // Colossal obsidian & magma golem legs (left & right)
+    const stride = Math.round(Math.sin(crab.legPhase) * px * 1.1);
+    const drawTitanLeg = (lx: number, ly: number) => {
       ctx.fillStyle = '#090d14';
-      ctx.fillRect(cx - px - 1, cy - px * 2 - 1, px * 3 + 2, px * 3 + 2);
-      ctx.fillStyle = '#dc2626';
-      ctx.fillRect(cx - px, cy - px * 2, px * 3, px * 3);
-      ctx.fillStyle = '#f87171';
-      ctx.fillRect(cx - px, cy - px * 2, px, px);
-      ctx.fillRect(cx + px, cy - px * 2, px, px);
-      // Glowing laser emitter core inside claw
-      ctx.fillStyle = crab.laserActive ? '#fef08a' : '#7f1d1d';
+      ctx.fillRect(lx - 1, ly - 1, px * 3 + 2, px * 3 + 2);
+      ctx.fillStyle = '#292524';
+      ctx.fillRect(lx, ly, px * 3, px * 3);
+      ctx.fillStyle = '#44403c';
+      ctx.fillRect(lx, ly, px * 2, px);
+      ctx.fillStyle = '#f97316';
+      ctx.fillRect(lx + px, ly + px, px, px);
+    };
+    drawTitanLeg(sx - px * 4, sy - px + stride);
+    drawTitanLeg(sx + px, sy - px - stride);
+
+    // Colossal Armored Obsidian Torso with Glowing Magma Fissures
+    const bodyY = sy - px * 5 + bob;
+    ctx.fillStyle = '#090d14';
+    ctx.fillRect(sx - px * 5 - 2, bodyY - px - 2, px * 10 + 4, px * 6 + 4);
+    ctx.fillStyle = '#1c1917';
+    ctx.fillRect(sx - px * 5, bodyY - px, px * 10, px * 6);
+    ctx.fillStyle = '#292524';
+    ctx.fillRect(sx - px * 4, bodyY - px * 2, px * 8, px * 5);
+    // Volcanic stone shoulders & highlights
+    ctx.fillStyle = '#44403c';
+    ctx.fillRect(sx - px * 4, bodyY - px * 2, px * 3, px * 2);
+    ctx.fillRect(sx + px, bodyY - px * 2, px * 3, px * 2);
+    // Glowing magma core & fissures across chest
+    ctx.fillStyle = '#ea580c';
+    ctx.fillRect(sx - px * 2, bodyY, px * 4, px * 2);
+    ctx.fillStyle = '#f97316';
+    ctx.fillRect(sx - px, bodyY - px, px * 2, px * 3);
+    ctx.fillStyle = '#fde047';
+    ctx.fillRect(sx - px, bodyY, px * 2, px);
+
+    // Horned Obsidian Head & Blazing Molten Eyes
+    ctx.fillStyle = '#090d14';
+    ctx.fillRect(sx - px * 3 - 1, bodyY - px * 5 - 1, px * 6 + 2, px * 3 + 2);
+    ctx.fillStyle = '#292524';
+    ctx.fillRect(sx - px * 3, bodyY - px * 5, px * 6, px * 3);
+    // Magma crown horns
+    ctx.fillStyle = '#f97316';
+    ctx.fillRect(sx - px * 3, bodyY - px * 6, px, px);
+    ctx.fillRect(sx + px * 2, bodyY - px * 6, px, px);
+    // Molten eyes
+    ctx.fillStyle = '#fde047';
+    ctx.fillRect(sx - px * 2, bodyY - px * 4, px, px);
+    ctx.fillRect(sx + px, bodyY - px * 4, px, px);
+
+    // Twin Colossal Magma Gauntlets (left & right fists)
+    const clawL = { x: sx - px * 6, y: bodyY - px };
+    const clawR = { x: sx + px * 5, y: bodyY - px };
+
+    const drawGauntlet = (cx: number, cy: number) => {
+      ctx.fillStyle = '#090d14';
+      ctx.fillRect(cx - px - 1, cy - px * 2 - 1, px * 3 + 2, px * 4 + 2);
+      ctx.fillStyle = '#292524';
+      ctx.fillRect(cx - px, cy - px * 2, px * 3, px * 4);
+      ctx.fillStyle = '#ea580c';
+      ctx.fillRect(cx - px, cy, px * 3, px);
+      // Glowing lava emitter core inside gauntlet
+      ctx.fillStyle = crab.laserActive ? '#fef08a' : '#f97316';
       ctx.fillRect(cx, cy - px, px, px);
     };
-    drawClaw(clawL.x, clawL.y);
-    drawClaw(clawR.x, clawR.y);
+    drawGauntlet(clawL.x, clawL.y);
+    drawGauntlet(clawR.x, clawR.y);
 
     // Twin Converging Crimson-Gold Laser Beams!
     if (crab.laserActive) {

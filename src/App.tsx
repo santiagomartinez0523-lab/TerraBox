@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Eye } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Eye, Flame, X } from 'lucide-react';
 import { BottomToolbar } from './components/BottomToolbar';
 import { InspectorCard } from './components/InspectorCard';
 import { Minimap } from './components/Minimap';
@@ -9,6 +9,7 @@ import { NewWorldPopover, SaveLoadPopover } from './components/TopPopovers';
 import { WorldChronicle } from './components/WorldChronicle';
 import { WorldLawsPopover } from './components/WorldLawsPopover';
 import { soundEngine } from './engine/sound';
+import { usePWAInstall } from './hooks/usePWAInstall';
 import {
   BIOME_TOOLS,
   BRUSH_SIZES,
@@ -49,7 +50,10 @@ const INITIAL_HUD: HudSnapshot = {
   worldWidth: 200,
   worldHeight: 140,
   worldSizeId: 'normal',
+  worldAge: 'hope',
+  ageLocked: false,
   inspection: null,
+  titanActive: false,
 };
 
 const TAB_ORDER: ToolbarTab[] = [
@@ -98,7 +102,9 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ToolbarTab>('biomes');
   const [activeTool, setActiveTool] = useState<ToolId>('grass');
   const [activeBrushSize, setActiveBrushSize] = useState<BrushSizeId>('medium');
+  const [panMode, setPanMode] = useState(false);
   const [speed, setSpeed] = useState<SimSpeed>(1);
+  const pwa = usePWAInstall();
   const [muted, setMuted] = useState(false);
   const [showBorders, setShowBorders] = useState(true);
   const [showClouds, setShowClouds] = useState(true);
@@ -210,8 +216,24 @@ export default function App() {
 
   const handleSelectTool = useCallback((tool: ToolId) => {
     soundEngine.playUiClick(480);
+    setPanMode(false);
+    engineRef.current?.setPanMode(false);
     setActiveTool(tool);
     engineRef.current?.setTool(tool);
+  }, []);
+
+  const handleTogglePanMode = useCallback(() => {
+    soundEngine.playUiClick(460);
+    setPanMode((prev) => {
+      const next = !prev;
+      engineRef.current?.setPanMode(next);
+      return next;
+    });
+  }, []);
+
+  const handleExitTitan = useCallback(() => {
+    soundEngine.playUiClick(380);
+    engineRef.current?.exitCrabzilla();
   }, []);
 
   const handleSelectTab = useCallback((tab: ToolbarTab) => {
@@ -228,6 +250,8 @@ export default function App() {
         ? 500
         : 450;
     soundEngine.playUiClick(pitch);
+    setPanMode(false);
+    engineRef.current?.setPanMode(false);
     setActiveTab(tab);
     const defaultTool = getToolsForTab(tab)[0].id;
     setActiveTool(defaultTool);
@@ -374,7 +398,7 @@ export default function App() {
     if (!res) return;
     const link = document.createElement('a');
     link.href = res.dataUrl;
-    link.download = `terrabox-anio-${res.year}.png`;
+    link.download = `eonterra-anio-${res.year}.png`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -435,7 +459,9 @@ export default function App() {
       }
 
       if (e.code === 'Escape') {
-        if (cinemaMode) {
+        if (hud.titanActive) {
+          handleExitTitan();
+        } else if (cinemaMode) {
           setCinemaMode(false);
         } else if (activePopover !== 'none') {
           setActivePopover('none');
@@ -469,6 +495,8 @@ export default function App() {
         handleToggleClouds();
       } else if (e.code === 'KeyL') {
         handleTogglePopover('laws');
+      } else if (e.code === 'KeyM') {
+        handleTogglePanMode();
       } else if (e.key === '[' || e.key === '-') {
         const curIdx = BRUSH_SIZES.findIndex((b) => b.id === activeBrushSize);
         if (curIdx > 0) handleSelectBrushSize(BRUSH_SIZES[curIdx - 1].id);
@@ -489,6 +517,7 @@ export default function App() {
     activeBrushSize,
     activePopover,
     cinemaMode,
+    hud.titanActive,
     handleSelectTab,
     handleSelectTool,
     handleChangeSpeed,
@@ -497,6 +526,8 @@ export default function App() {
     handleToggleClouds,
     handleTogglePopover,
     handleToggleCinemaMode,
+    handleTogglePanMode,
+    handleExitTitan,
     handleSelectBrushSize,
     handleCloseInspector,
   ]);
@@ -585,6 +616,10 @@ export default function App() {
               hasSave={hasSave}
               showBorders={showBorders}
               showClouds={showClouds}
+              canInstallPWA={pwa.isInstallable && !pwa.isInstalled}
+              onInstallPWA={() => {
+                void pwa.install();
+              }}
               onSaveWorld={handleSaveWorld}
               onLoadWorld={handleLoadWorld}
               onScreenshot={handleScreenshot}
@@ -593,6 +628,101 @@ export default function App() {
               onRecenter={handleRecenter}
               onClose={handleClosePopover}
             />
+          )}
+
+          {hud.titanActive && (
+            <>
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                className="fixed top-14 left-1/2 z-30 -translate-x-1/2 flex items-center gap-2 border-2 border-[#090d14] bg-[#1a1310]/95 px-3 py-1.5 text-xs text-[#fed7aa] shadow-[0_3px_0_0_rgba(5,9,15,0.85)]"
+              >
+                <Flame className="h-3.5 w-3.5 text-[#f97316] shrink-0" />
+                <span className="font-pixel text-[10px] text-[#fb923c] whitespace-nowrap">
+                  Titán de Magma · WASD / Rayo
+                </span>
+                <button
+                  type="button"
+                  onClick={handleExitTitan}
+                  className="pixel-btn ml-1 flex items-center gap-1 px-2 py-0.5 text-[10px] font-pixel text-[#fde047] cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                  <span>Salir (ESC)</span>
+                </button>
+              </div>
+
+              {/* Touch D-Pad (bottom-left) & Lava Beam button (bottom-right) for mobile/tablet */}
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                className="fixed bottom-24 left-3 z-30 grid grid-cols-3 gap-1 opacity-85"
+                aria-label="Controles táctiles del Titán de Magma"
+              >
+                <div />
+                <button
+                  type="button"
+                  onPointerDown={() => engineRef.current?.setVirtualKey('KeyW', true)}
+                  onPointerUp={() => engineRef.current?.setVirtualKey('KeyW', false)}
+                  onPointerLeave={() => engineRef.current?.setVirtualKey('KeyW', false)}
+                  onPointerCancel={() => engineRef.current?.setVirtualKey('KeyW', false)}
+                  aria-label="Mover arriba"
+                  className="pixel-btn flex h-10 w-10 items-center justify-center bg-[#161d29]/85 text-[#f8d264] active:bg-[#2a364d]"
+                >
+                  <ArrowUp className="h-4 w-4" />
+                </button>
+                <div />
+                <button
+                  type="button"
+                  onPointerDown={() => engineRef.current?.setVirtualKey('KeyA', true)}
+                  onPointerUp={() => engineRef.current?.setVirtualKey('KeyA', false)}
+                  onPointerLeave={() => engineRef.current?.setVirtualKey('KeyA', false)}
+                  onPointerCancel={() => engineRef.current?.setVirtualKey('KeyA', false)}
+                  aria-label="Mover izquierda"
+                  className="pixel-btn flex h-10 w-10 items-center justify-center bg-[#161d29]/85 text-[#f8d264] active:bg-[#2a364d]"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onPointerDown={() => engineRef.current?.setVirtualKey('KeyS', true)}
+                  onPointerUp={() => engineRef.current?.setVirtualKey('KeyS', false)}
+                  onPointerLeave={() => engineRef.current?.setVirtualKey('KeyS', false)}
+                  onPointerCancel={() => engineRef.current?.setVirtualKey('KeyS', false)}
+                  aria-label="Mover abajo"
+                  className="pixel-btn flex h-10 w-10 items-center justify-center bg-[#161d29]/85 text-[#f8d264] active:bg-[#2a364d]"
+                >
+                  <ArrowDown className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onPointerDown={() => engineRef.current?.setVirtualKey('KeyD', true)}
+                  onPointerUp={() => engineRef.current?.setVirtualKey('KeyD', false)}
+                  onPointerLeave={() => engineRef.current?.setVirtualKey('KeyD', false)}
+                  onPointerCancel={() => engineRef.current?.setVirtualKey('KeyD', false)}
+                  aria-label="Mover derecha"
+                  className="pixel-btn flex h-10 w-10 items-center justify-center bg-[#161d29]/85 text-[#f8d264] active:bg-[#2a364d]"
+                >
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  engineRef.current?.setTitanLaserActive(true);
+                }}
+                onPointerUp={(e) => {
+                  e.stopPropagation();
+                  engineRef.current?.setTitanLaserActive(false);
+                }}
+                onPointerLeave={() => engineRef.current?.setTitanLaserActive(false)}
+                onPointerCancel={() => engineRef.current?.setTitanLaserActive(false)}
+                aria-label="Disparar rayo de lava"
+                className="fixed bottom-28 right-4 z-30 flex h-14 w-14 flex-col items-center justify-center border-2 border-[#090d14] bg-[#c2410c]/90 text-[#fef08a] shadow-[0_3px_0_0_rgba(5,9,15,0.85)] active:bg-[#ea580c] cursor-pointer"
+              >
+                <Flame className="h-5 w-5" />
+                <span className="font-pixel text-[8px] mt-0.5">RAYO</span>
+              </button>
+            </>
           )}
 
           {hud.inspection && (
@@ -615,10 +745,12 @@ export default function App() {
             activeTab={activeTab}
             activeTool={activeTool}
             activeBrushSize={activeBrushSize}
+            panMode={panMode}
             minimized={bottomBarMinimized}
             onSelectTab={handleSelectTab}
             onSelectTool={handleSelectTool}
             onSelectBrushSize={handleSelectBrushSize}
+            onTogglePanMode={handleTogglePanMode}
             onToggleMinimized={handleToggleBottomMinimized}
           />
         </>

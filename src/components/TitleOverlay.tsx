@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import { WORLD_SIZES, WORLD_SIZE_MAP, WorldPreset, WorldSizeId } from '../engine/types';
-import { PresetPreviewIcon, TerraBoxLogo } from './PixelIcons';
+import { EonTerraLogo, PresetPreviewIcon } from './PixelIcons';
 
 interface TitleOverlayProps {
   selectedPreset: WorldPreset;
@@ -48,7 +48,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
       />
 
       <div className="relative z-10 flex w-full max-w-[468px] flex-col items-center text-center">
-        <TerraBoxLogo className="w-[300px] sm:w-[340px] h-auto drop-shadow-[0_6px_0_rgba(6,10,18,0.85)]" />
+        <EonTerraLogo className="w-[300px] sm:w-[340px] h-auto drop-shadow-[0_6px_0_rgba(6,10,18,0.85)]" />
 
         <div className="pixel-panel mt-5 w-full p-4">
           <div className="mb-2 flex items-center justify-between text-xs text-[#9eb2cb]">

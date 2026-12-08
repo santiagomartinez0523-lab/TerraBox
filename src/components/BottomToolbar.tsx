@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ChevronDown, ChevronUp } from 'lucide-react';
+import { ChevronDown, ChevronUp, Hand } from 'lucide-react';
 import {
   ALL_TOOLS,
   BIOME_TOOLS,
@@ -20,10 +20,12 @@ interface BottomToolbarProps {
   activeTab: ToolbarTab;
   activeTool: ToolId;
   activeBrushSize: BrushSizeId;
+  panMode: boolean;
   minimized: boolean;
   onSelectTab: (tab: ToolbarTab) => void;
   onSelectTool: (tool: ToolId) => void;
   onSelectBrushSize: (size: BrushSizeId) => void;
+  onTogglePanMode: () => void;
   onToggleMinimized: () => void;
 }
 
@@ -83,10 +85,12 @@ export const BottomToolbar: React.FC<BottomToolbarProps> = React.memo(
     activeTab,
     activeTool,
     activeBrushSize,
+    panMode,
     minimized,
     onSelectTab,
     onSelectTool,
     onSelectBrushSize,
+    onTogglePanMode,
     onToggleMinimized,
   }) => {
     const [hoveredTooltip, setHoveredTooltip] = useState<{
@@ -231,6 +235,32 @@ export const BottomToolbar: React.FC<BottomToolbarProps> = React.memo(
             </div>
 
             <div className="h-7 w-[2px] shrink-0 bg-[#0c111a]" aria-hidden="true" />
+
+            {/* 1-finger hand pan toggle for touch/mobile */}
+            <button
+              type="button"
+              onClick={onTogglePanMode}
+              onMouseEnter={() =>
+                setHoveredTooltip({
+                  title: 'Mover cámara (Mano)',
+                  hint: 'Arrastra con 1 dedo o clic izquierdo sin pintar (M)',
+                })
+              }
+              onFocus={() =>
+                setHoveredTooltip({
+                  title: 'Mover cámara (Mano)',
+                  hint: 'Arrastra con 1 dedo o clic izquierdo sin pintar (M)',
+                })
+              }
+              onBlur={() => setHoveredTooltip(null)}
+              aria-label="Mover cámara con un dedo"
+              aria-pressed={panMode}
+              className={`flex h-[32px] w-[32px] items-center justify-center cursor-pointer shrink-0 ${
+                panMode ? 'pixel-btn-active text-[#f8d264]' : 'pixel-btn text-[#9ab0cc]'
+              }`}
+            >
+              <Hand className="h-4 w-4" />
+            </button>
 
             {/* 4 compact brush-size squares beside the tool icons */}
             <div

@@ -88,7 +88,7 @@ export const WorldLawsPopover: React.FC<WorldLawsPopoverProps> = React.memo(
       <aside
         ref={panelRef}
         role="dialog"
-        aria-label="Leyes del Mundo"
+        aria-label="Reglas del Cosmos"
         onPointerDown={(e) => e.stopPropagation()}
         className="pointer-events-auto pixel-panel fixed top-14 right-3 z-30 w-[308px] sm:w-[332px] text-[#e6edf5]"
       >
@@ -97,13 +97,13 @@ export const WorldLawsPopover: React.FC<WorldLawsPopoverProps> = React.memo(
         <div className="flex items-center gap-2 min-w-0">
           <Scroll className="h-4 w-4 shrink-0 text-[#f8d264]" />
           <h2 className="font-pixel text-xs text-[#f8d264] whitespace-nowrap">
-            Leyes del Mundo
+            Reglas del Cosmos
           </h2>
         </div>
         <button
           type="button"
           onClick={onClose}
-          aria-label="Cerrar Leyes del Mundo"
+          aria-label="Cerrar Reglas del Cosmos"
           title="Cerrar (Esc)"
           className="pixel-btn flex h-6 w-6 items-center justify-center text-[#9db0c9] hover:text-white cursor-pointer"
         >

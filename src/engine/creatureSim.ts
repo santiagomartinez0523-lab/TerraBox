@@ -30,6 +30,10 @@ const MAX_BY_KIND: Record<CreatureKind, number> = {
   skeleton: 40,
   demon: 8,
   ufo: 8,
+  white_mage: 8,
+  necromancer: 8,
+  tumor_mob: 45,
+  mush: 50,
 };
 
 export class CreatureSimulation {
@@ -326,8 +330,10 @@ export class CreatureSimulation {
             true
           );
         }
-      } else {
+      } else if (kind === 'sheep' || kind === 'wolf') {
         soundEngine.playAnimalSpawn(kind);
+      } else if (kind === 'white_mage' || kind === 'necromancer') {
+        soundEngine.playMagicCast(kind === 'white_mage' ? 'light' : 'dark');
       }
     }
 

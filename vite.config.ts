@@ -1,9 +1,14 @@
+import { webcrypto } from 'node:crypto';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import {VitePWA} from 'vite-plugin-pwa';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
+
+if (typeof globalThis.crypto === 'undefined') {
+  (globalThis as unknown as { crypto: typeof webcrypto }).crypto = webcrypto;
+}
 
 export default defineConfig(() => {
   return {
@@ -46,6 +51,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          mode: 'development',
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           runtimeCaching: [
             {

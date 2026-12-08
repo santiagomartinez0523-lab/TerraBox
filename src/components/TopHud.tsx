@@ -141,8 +141,8 @@ export const TopHud: React.FC<TopHudProps> = React.memo(
               data-popover-trigger="true"
               onClick={() => onTogglePopover('laws')}
               aria-expanded={activePopover === 'laws'}
-              aria-label="Leyes del Mundo"
-              title="Leyes del Mundo (L)"
+              aria-label="Reglas del Cosmos"
+              title="Reglas del Cosmos (L)"
               className={`flex h-7 w-7 items-center justify-center shrink-0 cursor-pointer ${
                 activePopover === 'laws'
                   ? 'pixel-btn-active text-[#f8d264]'
