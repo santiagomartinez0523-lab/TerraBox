@@ -10,6 +10,8 @@ import {
 } from './navalSim';
 import { soundEngine } from './sound';
 import {
+  Alliance,
+  AllianceReason,
   Boat,
   BuildingKind,
   House,
@@ -18,6 +20,8 @@ import {
   Port,
   RaceId,
   TileType,
+  TRAIT_SPECS,
+  UnitTrait,
   WorldData,
   WorldEntity,
 } from './types';
@@ -30,7 +34,7 @@ export interface CivCallbacks {
   onBuildDust: (x: number, y: number, color: string) => void;
   onWaterSplash: (x: number, y: number, count?: number) => void;
   onDiplomacyWave: (x: number, y: number, color: string, maxR: number) => void;
-  onBannerEvent: (text: string, accent: string) => void;
+  onBannerEvent: (text: string, accent: string, x?: number, y?: number, isDisaster?: boolean) => void;
   onFireArrow: (
     sx: number,
     sy: number,
@@ -40,9 +44,12 @@ export interface CivCallbacks {
     damage: number,
     attackerKingdomId: number,
     targetKind: 'unit' | 'creature',
-    targetId: number
+    targetId: number,
+    attackerEntityId?: number
   ) => void;
   onForgeSparks: (x: number, y: number, isCampfire?: boolean) => void;
+  onIgniteTile?: (tx: number, ty: number) => void;
+  onUnitDied?: (x: number, y: number) => void;
 }
 
 const KINGDOM_PALETTE: Array<{ hex: string; rgb: [number, number, number] }> = [
@@ -91,6 +98,38 @@ const RACE_STATS: Record<
   dwarf: { hp: 155, damage: 19, speed: 4.8, soldierRatio: 0.5, woodCost: 17, armor: 0.36 },
 };
 
+const RACE_MAX_AGE: Record<RaceId, [number, number]> = {
+  human: [64, 86],
+  orc: [46, 64],
+  dwarf: [96, 132],
+  elf: [145, 192],
+};
+
+const ALLIANCE_NAMES: string[] = [
+  'Pacto del Alba',
+  'Liga de Acero',
+  'Coalición del Norte',
+  'Alianza de Escudos',
+  'Hermandad del Sol',
+  'Pacto de Ceniza',
+  'Liga de la Corona',
+  'Guardia Unida',
+  'Pacto de Hierro',
+  'Alianza Estelar',
+];
+
+const ALLIANCE_COLORS: string[] = [
+  '#38bdf8',
+  '#f8d264',
+  '#a3e635',
+  '#c084fc',
+  '#2dd4bf',
+];
+
+function hasTrait(u: WorldEntity, trait: UnitTrait): boolean {
+  return Boolean(u.traits && u.traits.includes(trait));
+}
+
 const MAX_WORLD_UNITS = 340;
 const MAX_HOUSES_PER_KINGDOM = 24;
 const MAX_PORTS_PER_KINGDOM = 2;
@@ -106,7 +145,10 @@ export function isHabitableLand(tile: TileType): boolean {
     tile === TileType.SAND ||
     tile === TileType.ASH ||
     tile === TileType.ROAD ||
-    tile === TileType.WHEAT
+    tile === TileType.WHEAT ||
+    tile === TileType.ENCHANTED ||
+    tile === TileType.DESERT ||
+    tile === TileType.SWAMP
   );
 }
 
@@ -116,8 +158,20 @@ export function isFertileFoundingLand(tile: TileType): boolean {
     tile === TileType.SOIL ||
     tile === TileType.FOREST ||
     tile === TileType.ROAD ||
-    tile === TileType.WHEAT
+    tile === TileType.WHEAT ||
+    tile === TileType.ENCHANTED ||
+    tile === TileType.DESERT ||
+    tile === TileType.SWAMP
   );
+}
+
+function isHarvestableTreeTile(tile: TileType, treeStage: number): boolean {
+  if (treeStage <= 0) return false;
+  if (tile === TileType.FOREST || tile === TileType.ENCHANTED || tile === TileType.SWAMP) {
+    return true;
+  }
+  // Desert only yields wood from oasis palms (stage 3), not cacti (1..2)
+  return tile === TileType.DESERT && treeStage === 3;
 }
 
 export function isWalkable(tile: TileType, allowShallowWade = false): boolean {
@@ -130,6 +184,7 @@ export function isWalkable(tile: TileType, allowShallowWade = false): boolean {
 
 export class CivSimulation {
   private nextKingdomId = 1;
+  private nextAllianceId = 1;
   private nextEntityId = 1;
   private nextHouseId = 1;
   private nextPortId = 1;
@@ -151,6 +206,7 @@ export class CivSimulation {
 
   public reset(): void {
     this.nextKingdomId = 1;
+    this.nextAllianceId = 1;
     this.nextEntityId = 1;
     this.nextHouseId = 1;
     this.nextPortId = 1;
@@ -168,11 +224,13 @@ export class CivSimulation {
 
   public syncIdsFromWorld(world: WorldData): void {
     let maxK = 0;
+    let maxA = 0;
     let maxH = 0;
     let maxE = 0;
     let maxP = 0;
     let maxB = 0;
     for (const k of world.kingdoms) if (k.id > maxK) maxK = k.id;
+    for (const a of world.alliances) if (a.id > maxA) maxA = a.id;
     for (const h of world.houses) if (h.id > maxH) maxH = h.id;
     for (const e of world.entities) if (e.id > maxE) maxE = e.id;
     for (const p of world.ports) if (p.id > maxP) maxP = p.id;
@@ -183,6 +241,7 @@ export class CivSimulation {
       }
     }
     this.nextKingdomId = maxK + 1;
+    this.nextAllianceId = maxA + 1;
     this.nextHouseId = maxH + 1;
     this.nextEntityId = maxE + 1;
     this.nextPortId = maxP + 1;
@@ -204,15 +263,30 @@ export class CivSimulation {
     return `${pre[0]}${suf[0]} ${this.nextKingdomId}`;
   }
 
+  private pickAllianceName(world: WorldData): string {
+    const used = new Set(world.alliances.map((a) => a.name));
+    const available = ALLIANCE_NAMES.filter((n) => !used.has(n));
+    const pool = available.length > 0 ? available : ALLIANCE_NAMES;
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
+
   private pickUnitName(race: RaceId): string {
     const list = UNIT_NAMES[race];
     return list[Math.floor(Math.random() * list.length)];
   }
 
-  private pickKingdomColor(world: WorldData): { hex: string; rgb: [number, number, number] } {
+  private pickKingdomColor(
+    world: WorldData,
+    avoidColor?: string
+  ): { hex: string; rgb: [number, number, number] } {
     const used = new Set(world.kingdoms.map((k) => k.color));
+    if (avoidColor) used.add(avoidColor);
     const available = KINGDOM_PALETTE.filter((c) => !used.has(c.hex));
-    const pool = available.length > 0 ? available : KINGDOM_PALETTE;
+    if (available.length > 0) {
+      return available[Math.floor(Math.random() * available.length)];
+    }
+    const fallback = KINGDOM_PALETTE.filter((c) => c.hex !== avoidColor);
+    const pool = fallback.length > 0 ? fallback : KINGDOM_PALETTE;
     return pool[Math.floor(Math.random() * pool.length)];
   }
 
@@ -221,6 +295,19 @@ export class CivSimulation {
       if (world.kingdoms[i].id === id) return world.kingdoms[i];
     }
     return undefined;
+  }
+
+  public getAlliance(world: WorldData, id: number | undefined): Alliance | undefined {
+    if (id === undefined) return undefined;
+    for (let i = 0; i < world.alliances.length; i++) {
+      if (world.alliances[i].id === id) return world.alliances[i];
+    }
+    return undefined;
+  }
+
+  private areAllied(world: WorldData, a: Kingdom, b: Kingdom): boolean {
+    if (a.allianceId === undefined || b.allianceId === undefined) return false;
+    return a.allianceId === b.allianceId && Boolean(this.getAlliance(world, a.allianceId));
   }
 
   public spawnUnitsAt(
@@ -403,6 +490,8 @@ export class CivSimulation {
       territoryCount: 0,
       enemies: [],
       warCooldown: race === 'orc' ? 4 : 8,
+      loyalty: 100,
+      rebellionCooldown: 20,
     };
 
     world.kingdoms.push(kingdom);
@@ -429,7 +518,7 @@ export class CivSimulation {
 
     soundEngine.playKingdomFounded();
     cb.onDiplomacyWave(capX + 0.5, capY + 0.5, kingdom.color, 9.5);
-    cb.onBannerEvent(`Se fundó el Reino de ${kingdom.name}`, kingdom.color);
+    cb.onBannerEvent(`Se fundó el Reino de ${kingdom.name}`, kingdom.color, capX + 0.5, capY + 0.5);
     return kingdom;
   }
 
@@ -542,6 +631,7 @@ export class CivSimulation {
       birthTimer: 4 + Math.random() * 4,
       attackCooldown: 0,
       sparkTimer: 0.6 + Math.random() * 1.4,
+      loyalty: 100,
     };
     world.houses.push(house);
 
@@ -585,8 +675,31 @@ export class CivSimulation {
     const isSoldier = forceSoldier || (kingdom.population >= 3 && Math.random() < ratio);
     const hpBoost = isSoldier ? 1.25 : 1.0;
     const dmgBoost = isSoldier ? 1.35 : 0.85;
-    const maxHp = Math.round(stats.hp * hpBoost);
+    let maxHp = Math.round(stats.hp * hpBoost);
+    let damage = Math.round(stats.damage * dmgBoost);
     const unitArmor = Math.min(0.5, stats.armor + (isSoldier ? 0.08 : 0));
+
+    // Roll rare innate hero traits at birth
+    const traits: UnitTrait[] = [];
+    if (Math.random() < 0.045) {
+      traits.push('giant');
+      maxHp = Math.round(maxHp * 1.55);
+      damage = Math.round(damage * 1.25);
+    }
+    if (Math.random() < 0.035) {
+      traits.push('blessed');
+      maxHp = Math.round(maxHp * 1.2);
+      damage = Math.round(damage * 1.2);
+    }
+    if (Math.random() < 0.035) {
+      traits.push('pyromaniac');
+    }
+    if (Math.random() < 0.022) {
+      traits.push('immortal');
+    }
+
+    const [minAge, maxAge] = RACE_MAX_AGE[kingdom.race];
+    const lifespan = minAge + Math.floor(Math.random() * (maxAge - minAge + 1));
 
     const unit: WorldEntity = {
       id: this.nextEntityId++,
@@ -600,9 +713,13 @@ export class CivSimulation {
       vy: 0,
       hp: maxHp,
       maxHp,
-      damage: Math.round(stats.damage * dmgBoost),
+      damage,
       speed: stats.speed * (0.9 + Math.random() * 0.2),
       birthYear: Math.floor(currentYear),
+      maxAge: lifespan,
+      isKing: false,
+      traits,
+      kills: 0,
       activity: 'wander',
       targetX: wx,
       targetY: wy,
@@ -617,7 +734,219 @@ export class CivSimulation {
     world.entities.push(unit);
     kingdom.population++;
     if (isSoldier) kingdom.soldiers++;
+
+    // Crown starter King immediately if kingdom has no ruler yet
+    if (kingdom.kingId === undefined) {
+      unit.isKing = true;
+      unit.maxHp = Math.round(unit.maxHp * 1.18);
+      unit.hp = unit.maxHp;
+      kingdom.kingId = unit.id;
+    }
+
     return unit;
+  }
+
+  private grantTrait(u: WorldEntity, trait: UnitTrait): boolean {
+    if (!u.traits) u.traits = [];
+    if (u.traits.includes(trait)) return false;
+    u.traits.push(trait);
+    if (trait === 'veteran') {
+      const bonusHp = Math.round(u.maxHp * 0.35);
+      u.maxHp += bonusHp;
+      u.hp = Math.min(u.maxHp, u.hp + bonusHp);
+      u.damage = Math.round(u.damage * 1.35);
+    } else if (trait === 'giant') {
+      const bonusHp = Math.round(u.maxHp * 0.55);
+      u.maxHp += bonusHp;
+      u.hp = Math.min(u.maxHp, u.hp + bonusHp);
+      u.damage = Math.round(u.damage * 1.25);
+    } else if (trait === 'blessed') {
+      const bonusHp = Math.round(u.maxHp * 0.2);
+      u.maxHp += bonusHp;
+      u.hp = Math.min(u.maxHp, u.hp + bonusHp);
+      u.damage = Math.round(u.damage * 1.2);
+    }
+    return true;
+  }
+
+  public blessUnit(u: WorldEntity): void {
+    u.madness = false;
+    this.grantTrait(u, 'blessed');
+    u.hp = u.maxHp;
+    u.shieldTimer = 25;
+  }
+
+  public cureZombieAt(
+    world: WorldData,
+    x: number,
+    y: number,
+    currentYear: number,
+    cb: CivCallbacks
+  ): boolean {
+    if (world.entities.length >= MAX_WORLD_UNITS) return false;
+    const tx = Math.max(2, Math.min(world.width - 3, Math.floor(x)));
+    const ty = Math.max(2, Math.min(world.height - 3, Math.floor(y)));
+    let targetKingdom: Kingdom | undefined;
+    let bestD = Infinity;
+    for (let i = 0; i < world.kingdoms.length; i++) {
+      const k = world.kingdoms[i];
+      if (k.population <= 0) continue;
+      const d = Math.hypot(k.centerX + 0.5 - x, k.centerY + 0.5 - y);
+      if (d < bestD) {
+        bestD = d;
+        targetKingdom = k;
+      }
+    }
+    if (!targetKingdom) {
+      const spawned = this.spawnUnitsAt(world, 'human', tx, ty, 1, 0, currentYear, cb);
+      if (spawned > 0) {
+        const newest = world.entities[world.entities.length - 1];
+        if (newest) this.blessUnit(newest);
+        return true;
+      }
+      return false;
+    }
+    const unit = this.createUnit(targetKingdom, x, y, 'villager', currentYear);
+    this.blessUnit(unit);
+    world.entities.push(unit);
+    this.recomputeKingdomMetrics(world);
+    return true;
+  }
+
+  public recordKillByEntityId(
+    world: WorldData,
+    entityId: number | undefined,
+    cb: CivCallbacks
+  ): void {
+    if (entityId === undefined) return;
+    const killer = world.entities.find((e) => e.id === entityId);
+    if (killer && killer.hp > 0) {
+      this.recordUnitKill(world, killer, cb);
+    }
+  }
+
+  private recordUnitKill(world: WorldData, killer: WorldEntity, cb: CivCallbacks): void {
+    killer.kills = (killer.kills ?? 0) + 1;
+    // Earn Veteran trait after 3 kills or surviving a close battle with >= 2 kills
+    const closeCall = killer.hp > 0 && killer.hp < killer.maxHp * 0.45 && killer.kills >= 2;
+    if ((killer.kills >= 3 || closeCall) && this.grantTrait(killer, 'veteran')) {
+      cb.onBuildDust(killer.x, killer.y, '#fb923c');
+    }
+    // Legendary warriors with >= 8 kills have a chance to ascend to Immortal
+    if (killer.kills >= 8 && Math.random() < 0.22 && this.grantTrait(killer, 'immortal')) {
+      const k = this.getKingdom(world, killer.kingdomId);
+      cb.onDiplomacyWave(killer.x, killer.y, '#38bdf8', 5.5);
+      cb.onBannerEvent(
+        `${killer.name}${k ? ` (${k.name})` : ''} alcanzó la inmortalidad en combate`,
+        '#38bdf8',
+        killer.x,
+        killer.y
+      );
+    }
+  }
+
+  private findKingdomKing(world: WorldData, kingdom: Kingdom): WorldEntity | undefined {
+    if (kingdom.kingId === undefined) return undefined;
+    for (let i = 0; i < world.entities.length; i++) {
+      const u = world.entities[i];
+      if (u.id === kingdom.kingId && u.kingdomId === kingdom.id && u.hp > 0) {
+        return u;
+      }
+    }
+    for (let i = 0; i < world.boats.length; i++) {
+      const b = world.boats[i];
+      if (b.kingdomId !== kingdom.id) continue;
+      for (let j = 0; j < b.passengers.length; j++) {
+        const p = b.passengers[j];
+        if (p.id === kingdom.kingId && p.hp > 0) return p;
+      }
+    }
+    return undefined;
+  }
+
+  private ensureKingdomKing(
+    world: WorldData,
+    kingdom: Kingdom,
+    cb: CivCallbacks,
+    announceSuccession = true
+  ): WorldEntity | undefined {
+    const existing = this.findKingdomKing(world, kingdom);
+    if (existing) {
+      existing.isKing = true;
+      return existing;
+    }
+
+    const hadKingBefore = kingdom.kingId !== undefined;
+
+    // Collect all living candidates (land + embarked passengers)
+    const candidates: WorldEntity[] = [];
+    for (let i = 0; i < world.entities.length; i++) {
+      const u = world.entities[i];
+      if (u.kingdomId === kingdom.id && u.hp > 0) {
+        u.isKing = false;
+        candidates.push(u);
+      }
+    }
+    for (let i = 0; i < world.boats.length; i++) {
+      const b = world.boats[i];
+      if (b.kingdomId !== kingdom.id) continue;
+      for (let j = 0; j < b.passengers.length; j++) {
+        const p = b.passengers[j];
+        if (p.hp > 0) {
+          p.isKing = false;
+          candidates.push(p);
+        }
+      }
+    }
+
+    if (candidates.length === 0) {
+      kingdom.kingId = undefined;
+      return undefined;
+    }
+
+    // Merit-based succession: strongest veteran or hero in the kingdom inherits the crown!
+    let best = candidates[0];
+    let bestScore = -1;
+    for (let i = 0; i < candidates.length; i++) {
+      const c = candidates[i];
+      const traits = c.traits ?? [];
+      const score =
+        (c.kills ?? 0) * 18 +
+        (traits.includes('veteran') ? 28 : 0) +
+        (traits.includes('giant') ? 22 : 0) +
+        (traits.includes('blessed') ? 20 : 0) +
+        (traits.includes('immortal') ? 16 : 0) +
+        (traits.includes('pyromaniac') ? 8 : 0) +
+        (c.role === 'soldier' ? 12 : 0) +
+        c.maxHp * 0.14;
+      if (score > bestScore) {
+        bestScore = score;
+        best = c;
+      }
+    }
+
+    best.isKing = true;
+    best.maxHp = Math.round(best.maxHp * 1.15);
+    best.hp = Math.min(best.maxHp, best.hp + Math.round(best.maxHp * 0.25));
+    kingdom.kingId = best.id;
+
+    // Record notable coronations in the World Chronicle without spamming tiny newborn realms
+    const hasHeroicRecord = (best.kills ?? 0) >= 2 || (best.traits && best.traits.length > 0);
+    if (announceSuccession && hadKingBefore && (hasHeroicRecord || kingdom.population >= 6)) {
+      const traitNote =
+        best.traits && best.traits.length > 0
+          ? ` (${TRAIT_SPECS[best.traits[0]].label})`
+          : '';
+      cb.onDiplomacyWave(best.x, best.y, '#f8d264', 7.5);
+      cb.onBannerEvent(
+        `${best.name}${traitNote} fue coronado Rey de ${kingdom.name}`,
+        '#f8d264',
+        best.x,
+        best.y
+      );
+    }
+
+    return best;
   }
 
   // ---- Cultural Architecture & Terraforming Helpers ----
@@ -860,17 +1189,57 @@ export class CivSimulation {
 
   // ---- Divine Diplomacy Powers ----
 
-  public declareWar(world: WorldData, a: Kingdom, b: Kingdom, cb: CivCallbacks): boolean {
+  public declareWar(
+    world: WorldData,
+    a: Kingdom,
+    b: Kingdom,
+    cb: CivCallbacks,
+    silent = false
+  ): boolean {
     if (a.id === b.id) return false;
     if (a.enemies.includes(b.id)) return false;
+
+    // If they were in the same alliance and war is forced, break alliance membership for aggressor
+    if (this.areAllied(world, a, b)) {
+      const alliance = this.getAlliance(world, a.allianceId);
+      if (alliance) {
+        alliance.memberIds = alliance.memberIds.filter((mid) => mid !== a.id);
+      }
+      a.allianceId = undefined;
+    }
+
     a.enemies.push(b.id);
     if (!b.enemies.includes(a.id)) b.enemies.push(a.id);
 
-    soundEngine.playWarHorn();
-    cb.onDiplomacyWave(a.centerX + 0.5, a.centerY + 0.5, '#ef4444', 12);
-    cb.onDiplomacyWave(b.centerX + 0.5, b.centerY + 0.5, '#ef4444', 12);
-    cb.onBannerEvent(`¡Guerra entre ${a.name} y ${b.name}!`, '#ef4444');
+    if (!silent) {
+      soundEngine.playWarHorn();
+      cb.onDiplomacyWave(a.centerX + 0.5, a.centerY + 0.5, '#ef4444', 12);
+      cb.onDiplomacyWave(b.centerX + 0.5, b.centerY + 0.5, '#ef4444', 12);
+      cb.onBannerEvent(
+        `¡Guerra entre ${a.name} y ${b.name}!`,
+        '#ef4444',
+        (a.centerX + b.centerX) * 0.5 + 0.5,
+        (a.centerY + b.centerY) * 0.5 + 0.5
+      );
+    }
+
+    // Mutual defense: allies of a or b join the war against the external aggressor
+    this.callAlliesToWar(world, a, b);
+    this.callAlliesToWar(world, b, a);
     return true;
+  }
+
+  private callAlliesToWar(world: WorldData, defender: Kingdom, aggressor: Kingdom): void {
+    const alliance = this.getAlliance(world, defender.allianceId);
+    if (!alliance) return;
+    for (let i = 0; i < alliance.memberIds.length; i++) {
+      const allyId = alliance.memberIds[i];
+      if (allyId === defender.id || allyId === aggressor.id) continue;
+      const ally = this.getKingdom(world, allyId);
+      if (!ally) continue;
+      if (!ally.enemies.includes(aggressor.id)) ally.enemies.push(aggressor.id);
+      if (!aggressor.enemies.includes(ally.id)) aggressor.enemies.push(ally.id);
+    }
   }
 
   public provokeWarAt(world: WorldData, tx: number, ty: number, cb: CivCallbacks): boolean {
@@ -920,7 +1289,7 @@ export class CivSimulation {
       clicked.warCooldown = 14;
       peacemade = true;
       cb.onDiplomacyWave(clicked.centerX + 0.5, clicked.centerY + 0.5, '#f8d264', 13);
-      cb.onBannerEvent(`${clicked.name} firmó la paz`, '#f8d264');
+      cb.onBannerEvent(`${clicked.name} firmó la paz`, '#f8d264', clicked.centerX + 0.5, clicked.centerY + 0.5);
     } else {
       // Global peace across all warring kingdoms
       for (const k of world.kingdoms) {
@@ -932,7 +1301,7 @@ export class CivSimulation {
       }
       if (peacemade) {
         cb.onDiplomacyWave(tx + 0.5, ty + 0.5, '#f8d264', 16);
-        cb.onBannerEvent('Paz declarada en todo el mundo', '#f8d264');
+        cb.onBannerEvent('Paz declarada en todo el mundo', '#f8d264', tx + 0.5, ty + 0.5);
       } else {
         cb.onBannerEvent('Todos los reinos ya están en paz', '#94a3b8');
       }
@@ -1035,6 +1404,13 @@ export class CivSimulation {
           .map((eid) => this.getKingdom(world, eid)?.name)
           .filter((n): n is string => Boolean(n))
       : [];
+    const alliance = k ? this.getAlliance(world, k.allianceId) : undefined;
+    const allyNames = alliance && k
+      ? alliance.memberIds
+          .filter((mid) => mid !== k.id)
+          .map((mid) => this.getKingdom(world, mid)?.name)
+          .filter((n): n is string => Boolean(n))
+      : [];
 
     return {
       kind: 'unit',
@@ -1046,9 +1422,16 @@ export class CivSimulation {
       maxHp: u.maxHp,
       role: u.role,
       activity: u.activity,
+      isKing: Boolean(u.isKing || (k && k.kingId === u.id)),
+      traits: u.traits ? [...u.traits] : [],
+      kills: u.kills ?? 0,
       kingdomId: u.kingdomId,
       kingdomName: k?.name ?? 'Nómada',
       kingdomColor: k?.color ?? '#94a3b8',
+      loyalty: k ? Math.round(k.loyalty ?? 100) : undefined,
+      allianceName: alliance?.name,
+      allianceColor: alliance?.color,
+      allyNames,
       population: k?.population ?? 1,
       soldiers: k?.soldiers ?? (u.role === 'soldier' ? 1 : 0),
       houses: k?.houseCount ?? 0,
@@ -1089,6 +1472,14 @@ export class CivSimulation {
     const enemyNames = k.enemies
       .map((eid) => this.getKingdom(world, eid)?.name)
       .filter((n): n is string => Boolean(n));
+    const king = this.findKingdomKing(world, k);
+    const alliance = this.getAlliance(world, k.allianceId);
+    const allyNames = alliance
+      ? alliance.memberIds
+          .filter((mid) => mid !== k.id)
+          .map((mid) => this.getKingdom(world, mid)?.name)
+          .filter((n): n is string => Boolean(n))
+      : [];
 
     return {
       kind: 'kingdom',
@@ -1101,6 +1492,14 @@ export class CivSimulation {
       kingdomId: k.id,
       kingdomName: k.name,
       kingdomColor: k.color,
+      kingId: king?.id,
+      kingName: king?.name,
+      traits: king?.traits ? [...king.traits] : undefined,
+      kills: king?.kills ?? 0,
+      loyalty: Math.round(k.loyalty ?? 100),
+      allianceName: alliance?.name,
+      allianceColor: alliance?.color,
+      allyNames,
       population: k.population,
       soldiers: k.soldiers,
       houses: k.houseCount,
@@ -1113,7 +1512,15 @@ export class CivSimulation {
 
   // ---- Main Per-Frame Simulation Update ----
 
-  public update(world: WorldData, dt: number, simSpeed: number, currentYear: number, cb: CivCallbacks): void {
+  public update(
+    world: WorldData,
+    dt: number,
+    simSpeed: number,
+    currentYear: number,
+    cb: CivCallbacks,
+    autoWars = true,
+    rebellionsEnabled = true
+  ): void {
     if (
       world.kingdoms.length === 0 &&
       world.entities.length === 0 &&
@@ -1179,7 +1586,7 @@ export class CivSimulation {
     if (this.diplomacyAccum >= 1.5) {
       const step = this.diplomacyAccum;
       this.diplomacyAccum = 0;
-      this.updateDiplomacyAndConquests(world, step, cb);
+      this.updateDiplomacyAndConquests(world, step, currentYear, cb, autoWars, rebellionsEnabled);
     }
   }
 
@@ -1190,6 +1597,7 @@ export class CivSimulation {
     for (let i = entities.length - 1; i >= 0; i--) {
       const u = entities[i];
       if (u.hp <= 0) {
+        cb.onUnitDied?.(u.x, u.y);
         entities.splice(i, 1);
         continue;
       }
@@ -1199,19 +1607,50 @@ export class CivSimulation {
       const idx = ty * world.width + tx;
       const tile = tiles[idx] as TileType;
 
-      // Environmental hazard damage (lava, fire, drowning in deep water; armor helps slightly vs fire)
+      // Natural old-age mortality (Immortal units never die of old age!)
+      if (!hasTrait(u, 'immortal')) {
+        const maxAge = u.maxAge ?? RACE_MAX_AGE[u.race][1];
+        if (currentYear - u.birthYear >= maxAge) {
+          cb.onUnitDied?.(u.x, u.y);
+          entities.splice(i, 1);
+          continue;
+        }
+      }
+
+      // Enchanted biome grants the Blessed trait to units walking upon it!
+      if (tile === TileType.ENCHANTED && !hasTrait(u, 'blessed')) {
+        if (this.grantTrait(u, 'blessed')) {
+          cb.onBuildDust(u.x, u.y, '#fde047');
+        }
+      }
+
+      // Blessed trait slowly regenerates health
+      if (hasTrait(u, 'blessed') && u.hp < u.maxHp) {
+        u.hp = Math.min(u.maxHp, u.hp + 2.8 * dt);
+      }
+
+      // Tick temporary divine shield duration
+      if (u.shieldTimer && u.shieldTimer > 0) {
+        u.shieldTimer = Math.max(0, u.shieldTimer - dt);
+      }
+      const selfShieldScale = u.shieldTimer && u.shieldTimer > 0 ? 0.5 : 1.0;
+
+      // Environmental hazard damage (lava, fire, drowning in deep water; armor & shield help!)
       const envArmor = 1 - (u.armor ?? 0) * 0.55;
       if (tile === TileType.LAVA) {
-        u.hp -= 55 * dt;
+        u.hp -= 55 * selfShieldScale * dt;
         u.hitFlash = 0.4;
       } else if (fire[idx] > 0) {
-        u.hp -= 24 * envArmor * dt;
+        // Pyromaniacs take reduced fire damage
+        const pyroResist = hasTrait(u, 'pyromaniac') ? 0.3 : 1.0;
+        u.hp -= 24 * envArmor * pyroResist * selfShieldScale * dt;
         u.hitFlash = 0.3;
       } else if (tile === TileType.DEEP_WATER) {
-        u.hp -= 18 * dt;
+        u.hp -= 18 * selfShieldScale * dt;
       }
 
       if (u.hp <= 0) {
+        cb.onUnitDied?.(u.x, u.y);
         entities.splice(i, 1);
         continue;
       }
@@ -1227,17 +1666,33 @@ export class CivSimulation {
 
       const isElfArcher = u.race === 'elf' && u.role === 'soldier';
 
-      // Check for nearby enemies if kingdom is at war!
+      // Check for nearby enemies if kingdom is at war, unit has Madness, or defending vs a mad unit!
       let engagedEnemy: WorldEntity | null = null;
-      if (kingdom.enemies.length > 0) {
-        const searchR = u.role === 'soldier' ? (isElfArcher ? 18 : 16) : 6.5;
-        let bestD = searchR;
+      if (u.madness) {
+        let bestD = 15;
         for (let j = 0; j < entities.length; j++) {
           const other = entities[j];
-          if (other.kingdomId === u.kingdomId) continue;
-          if (!kingdom.enemies.includes(other.kingdomId)) continue;
+          if (other.id === u.id || other.hp <= 0) continue;
           const d = Math.hypot(other.x - u.x, other.y - u.y);
           if (d < bestD) {
+            bestD = d;
+            engagedEnemy = other;
+          }
+        }
+      } else {
+        const searchR = u.role === 'soldier' ? (isElfArcher ? 18 : 16) : 6.5;
+        let bestD = searchR;
+        const atWar = kingdom.enemies.length > 0;
+        for (let j = 0; j < entities.length; j++) {
+          const other = entities[j];
+          if (other.id === u.id || other.hp <= 0) continue;
+          const isWarEnemy =
+            atWar && other.kingdomId !== u.kingdomId && kingdom.enemies.includes(other.kingdomId);
+          const isMadThreat = Boolean(other.madness);
+          if (!isWarEnemy && !isMadThreat) continue;
+          const d = Math.hypot(other.x - u.x, other.y - u.y);
+          const limit = isWarEnemy ? bestD : Math.min(bestD, 9.5);
+          if (d < limit) {
             bestD = d;
             engagedEnemy = other;
           }
@@ -1260,11 +1715,12 @@ export class CivSimulation {
               u.y - 0.5,
               engagedEnemy.x,
               engagedEnemy.y - 0.4,
-              '#a7f3d0',
+              u.madness ? '#e879f9' : '#a7f3d0',
               u.damage * 0.92,
               kingdom.id,
               'unit',
-              engagedEnemy.id
+              engagedEnemy.id,
+              u.id
             );
             soundEngine.playBowTwang();
           }
@@ -1274,17 +1730,28 @@ export class CivSimulation {
             u.attackCooldown =
               u.race === 'elf' ? 0.55 : u.race === 'orc' ? 0.72 : u.race === 'dwarf' ? 0.7 : 0.65;
             const armorScale = 1 - (engagedEnemy.armor ?? 0);
-            engagedEnemy.hp -= u.damage * armorScale;
+            const targetShield = engagedEnemy.shieldTimer && engagedEnemy.shieldTimer > 0 ? 0.5 : 1.0;
+            const wasAlive = engagedEnemy.hp > 0;
+            engagedEnemy.hp -= u.damage * armorScale * targetShield;
             engagedEnemy.hitFlash = 1;
             const push = dist > 0.01 ? 5.5 / dist : 3;
             engagedEnemy.vx += dx * push;
             engagedEnemy.vy += dy * push;
 
+            // Pyromaniac trait: ignites fire under enemy ONLY during combat!
+            if (hasTrait(u, 'pyromaniac') && Math.random() < 0.36) {
+              cb.onIgniteTile?.(Math.floor(engagedEnemy.x), Math.floor(engagedEnemy.y));
+            }
+
+            if (wasAlive && engagedEnemy.hp <= 0) {
+              this.recordUnitKill(world, u, cb);
+            }
+
             const ek = this.getKingdom(world, engagedEnemy.kingdomId);
             cb.onCombatSparks(
               (u.x + engagedEnemy.x) * 0.5,
               (u.y + engagedEnemy.y) * 0.5,
-              kingdom.color,
+              u.madness ? '#c084fc' : kingdom.color,
               ek?.color ?? '#ffffff'
             );
             soundEngine.playSwordClash();
@@ -1306,7 +1773,8 @@ export class CivSimulation {
           const cr = world.creatures[m];
           if (cr.hp <= 0 || cr.kind === 'sheep') continue;
           if (cr.kind === 'wolf' && u.race === 'elf') continue;
-          if (cr.kind === 'dragon' && u.role !== 'soldier') continue;
+          const isAerial = cr.kind === 'dragon' || cr.kind === 'ufo';
+          if (isAerial && u.role !== 'soldier') continue;
           const limit =
             cr.kind === 'wolf' ? (u.role === 'soldier' ? 13 : 6) : maxRange;
           const d = Math.hypot(cr.x - u.x, cr.y - u.y);
@@ -1317,13 +1785,14 @@ export class CivSimulation {
 
         if (monsterTarget) {
           const cr = world.creatures[monsterTarget.idx];
+          const isAerial = cr.kind === 'dragon' || cr.kind === 'ufo';
           u.activity = 'fight';
           const dx = cr.x - u.x;
           const dy = cr.y - u.y;
           const dist = monsterTarget.dist;
           if (dx !== 0) u.facing = dx > 0 ? 1 : -1;
 
-          const archerRange = cr.kind === 'dragon' ? 13.5 : 10.8;
+          const archerRange = isAerial ? 13.5 : 10.8;
           if (isElfArcher && dist > 2.2 && dist <= archerRange) {
             if (u.attackCooldown <= 0) {
               u.attackCooldown = 0.68;
@@ -1331,46 +1800,62 @@ export class CivSimulation {
                 u.x,
                 u.y - 0.5,
                 cr.x,
-                cr.kind === 'dragon' ? cr.y - 1.5 : cr.y - 0.3,
+                isAerial ? cr.y - 1.5 : cr.y - 0.3,
                 '#fde047',
-                cr.kind === 'dragon' ? u.damage * 1.1 : u.damage * 0.95,
+                isAerial ? u.damage * 1.1 : u.damage * 0.95,
                 kingdom.id,
                 'creature',
-                cr.id
+                cr.id,
+                u.id
               );
               soundEngine.playBowTwang();
             }
           } else {
-            const strikeRange = cr.kind === 'dragon' ? 7.5 : 1.9;
+            const strikeRange = isAerial ? 7.5 : 1.9;
             if (dist <= strikeRange) {
               if (u.attackCooldown <= 0) {
                 u.attackCooldown =
                   u.race === 'elf' ? 0.52 : u.race === 'orc' ? 0.72 : u.race === 'dwarf' ? 0.68 : 0.64;
-                cr.hp -= cr.kind === 'dragon' ? u.damage * 0.9 : u.damage;
+                const wasAlive = cr.hp > 0;
+                cr.hp -= isAerial ? u.damage * 0.9 : u.damage;
                 cr.hitFlash = 1;
-                if (cr.kind !== 'dragon') {
+                if (!isAerial) {
                   const push = dist > 0.01 ? 4.8 / dist : 2.5;
                   cr.vx += dx * push;
                   cr.vy += dy * push;
                 }
+                if (hasTrait(u, 'pyromaniac') && !isAerial && Math.random() < 0.32) {
+                  cb.onIgniteTile?.(Math.floor(cr.x), Math.floor(cr.y));
+                }
+                if (wasAlive && cr.hp <= 0) {
+                  this.recordUnitKill(world, u, cb);
+                }
                 cb.onCombatSparks(
-                  cr.kind === 'dragon' ? cr.x : (u.x + cr.x) * 0.5,
-                  cr.kind === 'dragon' ? cr.y - 1.5 : (u.y + cr.y) * 0.5,
+                  isAerial ? cr.x : (u.x + cr.x) * 0.5,
+                  isAerial ? cr.y - 1.5 : (u.y + cr.y) * 0.5,
                   kingdom.color,
-                  cr.kind === 'zombie' ? '#84cc16' : cr.kind === 'dragon' ? '#ffaa2b' : '#cbd5e1'
+                  cr.kind === 'zombie'
+                    ? '#84cc16'
+                    : cr.kind === 'ufo'
+                    ? '#4ade80'
+                    : cr.kind === 'dragon' || cr.kind === 'demon'
+                    ? '#ffaa2b'
+                    : cr.kind === 'skeleton'
+                    ? '#c084fc'
+                    : '#cbd5e1'
                 );
                 soundEngine.playSwordClash();
               }
             } else {
-              this.moveUnitToward(world, u, cr.x, cr.y, dt, cr.kind !== 'dragon');
+              this.moveUnitToward(world, u, cr.x, cr.y, dt, !isAerial);
             }
           }
           continue;
         }
       }
 
-      // Boarding a transport boat at a friendly port!
-      if (u.activity === 'board' && u.boardBoatId !== undefined) {
+      // Boarding a transport boat at a friendly port (mad units refuse to board)!
+      if (!u.madness && u.activity === 'board' && u.boardBoatId !== undefined) {
         const boat = world.boats.find(
           (b) => b.id === u.boardBoatId && b.kingdomId === u.kingdomId
         );
@@ -1445,6 +1930,10 @@ export class CivSimulation {
             if (raided && u.attackCooldown <= 0) {
               u.attackCooldown = 0.8;
               raided.hp -= u.damage * 1.15;
+              // Pyromaniac trait: ignites enemy houses during raids!
+              if (hasTrait(u, 'pyromaniac') && Math.random() < 0.42) {
+                cb.onIgniteTile?.(raided.x, raided.y);
+              }
               cb.onCombatSparks(raided.x + 0.5, raided.y + 0.5, '#ff9f43', kingdom.color);
               soundEngine.playSwordClash();
               if (raided.hp <= 0) {
@@ -1465,6 +1954,7 @@ export class CivSimulation {
 
         // 1. Try building a new house near the villager's current settlement/island
         if (
+          !u.madness &&
           u.role === 'villager' &&
           kingdom.wood >= stats.woodCost &&
           kingdom.houseCount < MAX_HOUSES_PER_KINGDOM
@@ -1517,7 +2007,7 @@ export class CivSimulation {
           const cx = Math.floor(u.targetX);
           const cy = Math.floor(u.targetY);
           const cIdx = cy * world.width + cx;
-          if (tiles[cIdx] === TileType.FOREST && trees[cIdx] > 0) {
+          if (isHarvestableTreeTile(tiles[cIdx] as TileType, trees[cIdx])) {
             kingdom.wood += kingdom.race === 'elf' ? 14 : kingdom.race === 'dwarf' ? 12 : 11;
             cb.onWoodChips(cx + 0.5, cy + 0.5);
             // Elves preserve the forest — they sustainably harvest without felling trees!
@@ -1566,11 +2056,18 @@ export class CivSimulation {
 
     if (Math.abs(dx) > 0.05) u.facing = dx > 0 ? 1 : -1;
 
-    // Slight walking speed bonus on paved stone/dirt roads!
+    // Terrain speed modifiers: paved roads speed up travel, deserts slow slightly, swamps bog down armies!
     const curTile = world.tiles[Math.floor(u.y) * world.width + Math.floor(u.x)] as TileType;
-    const roadBonus = curTile === TileType.ROAD ? 1.22 : 1.0;
+    const terrainMult =
+      curTile === TileType.ROAD
+        ? 1.22
+        : curTile === TileType.DESERT
+        ? 0.82
+        : curTile === TileType.SWAMP
+        ? 0.56
+        : 1.0;
 
-    const step = Math.min(dist, u.speed * roadBonus * dt);
+    const step = Math.min(dist, u.speed * terrainMult * dt);
     const nx = Math.max(1, Math.min(world.width - 2, u.x + (dx / dist) * step));
     const ny = Math.max(1, Math.min(world.height - 2, u.y + (dy / dist) * step));
     const nTile = world.tiles[Math.floor(ny) * world.width + Math.floor(nx)] as TileType;
@@ -1578,7 +2075,7 @@ export class CivSimulation {
     if (isWalkable(nTile, allowShallowWade)) {
       u.x = nx;
       u.y = ny;
-      u.walkPhase += dt * u.speed * roadBonus * 2.6;
+      u.walkPhase += dt * u.speed * terrainMult * 2.6;
     } else {
       // Try sliding along X or Y axis to steer around coastline/lava
       const tryX = Math.max(1, Math.min(world.width - 2, u.x + Math.sign(dx) * step));
@@ -1619,7 +2116,7 @@ export class CivSimulation {
       const row = y * world.width;
       for (let x = minX; x <= maxX; x += 2) {
         const idx = row + x;
-        if (world.tiles[idx] === TileType.FOREST && world.trees[idx] > 0) {
+        if (isHarvestableTreeTile(world.tiles[idx] as TileType, world.trees[idx])) {
           const d = (x - cx) * (x - cx) + (y - cy) * (y - cy);
           if (d < bestD) {
             bestD = d;
@@ -1826,7 +2323,7 @@ export class CivSimulation {
         this.claimTerritory(world, kingdom.id, h.x, h.y, 9.5, false, cb);
         cb.onBuildDust(h.x + 0.5, h.y + 0.5, '#fde047');
         cb.onDiplomacyWave(h.x + 0.5, h.y + 0.5, kingdom.color, 9);
-        cb.onBannerEvent(`${kingdom.name} construyó un Gran Castillo`, kingdom.color);
+        cb.onBannerEvent(`${kingdom.name} construyó un Gran Castillo`, kingdom.color, h.x + 0.5, h.y + 0.5);
       }
 
       // ---- 3. Human Watchtower Ranged Arrow Defense ----
@@ -1834,13 +2331,16 @@ export class CivSimulation {
         h.attackCooldown = Math.max(0, (h.attackCooldown ?? 0) - dt);
         if (h.attackCooldown <= 0) {
           let shot = false;
-          // Priority A: Enemy kingdom soldiers/units within 15 tiles
-          if (kingdom.enemies.length > 0) {
+          // Priority A: Enemy kingdom soldiers/units OR mad units within 15.5 tiles
+          {
             let bestUnit: WorldEntity | null = null;
             let bestD = 15.5;
             for (let uIdx = 0; uIdx < world.entities.length; uIdx++) {
               const u = world.entities[uIdx];
-              if (u.hp <= 0 || !kingdom.enemies.includes(u.kingdomId)) continue;
+              if (u.hp <= 0) continue;
+              const isEnemy =
+                kingdom.enemies.length > 0 && kingdom.enemies.includes(u.kingdomId);
+              if (!isEnemy && !u.madness) continue;
               const d = Math.hypot(u.x - (h.x + 0.5), u.y - (h.y + 0.5));
               if (d < bestD) {
                 bestD = d;
@@ -1864,7 +2364,7 @@ export class CivSimulation {
               shot = true;
             }
           }
-          // Priority B: Hostile monsters (zombies, wolves, dragons) within 15.5 tiles
+          // Priority B: Hostile monsters (zombies, wolves, dragons, UFOs) within 15.5 tiles
           if (!shot && world.creatures.length > 0) {
             let bestCrIdx = -1;
             let bestD = 15.5;
@@ -1879,14 +2379,15 @@ export class CivSimulation {
             }
             if (bestCrIdx !== -1) {
               const cr = world.creatures[bestCrIdx];
+              const isAerial = cr.kind === 'dragon' || cr.kind === 'ufo';
               h.attackCooldown = 1.05;
               cb.onFireArrow(
                 h.x + 0.5,
                 h.y - 0.8,
                 cr.x,
-                cr.kind === 'dragon' ? cr.y - 1.5 : cr.y - 0.3,
+                isAerial ? cr.y - 1.5 : cr.y - 0.3,
                 '#fde047',
-                cr.kind === 'dragon' ? 28 : 22,
+                isAerial ? 28 : 22,
                 kingdom.id,
                 'creature',
                 cr.id
@@ -2009,7 +2510,7 @@ export class CivSimulation {
             k.wood -= 18;
             this.placeHouse(world, k, site.x, site.y, 3, cb, 'statue');
             k.houseCount++;
-            cb.onBannerEvent(`${k.name} esculpió una Estatua Monumental`, k.color);
+            cb.onBannerEvent(`${k.name} esculpió una Estatua Monumental`, k.color, site.x + 0.5, site.y + 0.5);
           }
         }
       }
@@ -2020,11 +2521,21 @@ export class CivSimulation {
     }
   }
 
-  private updateDiplomacyAndConquests(world: WorldData, dt: number, cb: CivCallbacks): void {
-    // 1. Check if any kingdom lost all its people -> conquered by enemy or collapses
+  private updateDiplomacyAndConquests(
+    world: WorldData,
+    dt: number,
+    currentYear: number,
+    cb: CivCallbacks,
+    autoWars = true,
+    rebellionsEnabled = true
+  ): void {
+    // 1. Check if any kingdom lost all its people -> conquered by enemy or collapses, and ensure every realm has a King!
     for (let i = world.kingdoms.length - 1; i >= 0; i--) {
       const k = world.kingdoms[i];
       if (k.warCooldown > 0) k.warCooldown -= dt;
+      if ((k.rebellionCooldown ?? 0) > 0) {
+        k.rebellionCooldown = Math.max(0, (k.rebellionCooldown ?? 0) - dt);
+      }
 
       if (k.population === 0) {
         // If at war with a living enemy, the enemy conquers its territory & houses!
@@ -2036,11 +2547,19 @@ export class CivSimulation {
         } else if (k.houseCount === 0) {
           this.removeCollapsedKingdom(world, k, cb);
         }
+      } else {
+        this.ensureKingdomKing(world, k, cb, true);
       }
     }
 
-    // 2. Automatic war outbreaks between mature neighboring kingdoms
-    if (world.kingdoms.length >= 2) {
+    // 2. Loyalty & Rebellions (Civil Wars in overextended empires)
+    this.updateLoyaltyAndRebellions(world, dt, currentYear, cb, rebellionsEnabled);
+
+    // 3. Temporary Alliances against hegemons or monster plagues
+    this.updateAlliances(world, currentYear, cb);
+
+    // 4. Automatic war outbreaks between mature neighboring kingdoms (respects autoWars & Alliances)
+    if (autoWars && world.kingdoms.length >= 2) {
       for (let i = 0; i < world.kingdoms.length; i++) {
         const a = world.kingdoms[i];
         const minPopA = a.race === 'orc' ? 5 : 6;
@@ -2049,13 +2568,19 @@ export class CivSimulation {
         for (let j = i + 1; j < world.kingdoms.length; j++) {
           const b = world.kingdoms[j];
           const minPopB = b.race === 'orc' ? 5 : 6;
-          if (b.population < minPopB || b.warCooldown > 0 || a.enemies.includes(b.id)) continue;
+          if (
+            b.population < minPopB ||
+            b.warCooldown > 0 ||
+            a.enemies.includes(b.id) ||
+            this.areAllied(world, a, b)
+          ) {
+            continue;
+          }
 
           const dist = Math.hypot(a.centerX - b.centerX, a.centerY - b.centerY);
           const navalRange = a.boatCount > 0 || b.boatCount > 0 ? 125 : 60;
           if (dist < navalRange) {
             const raceTension = a.race !== b.race ? 1.85 : 0.8;
-            // Orcs are fierce conquerors with much higher war probability!
             const orcAggro = a.race === 'orc' || b.race === 'orc' ? 2.45 : 1.0;
             const distScale = dist < 60 ? 1.0 : 0.6;
             const chance = 0.023 * raceTension * orcAggro * distScale;
@@ -2067,6 +2592,439 @@ export class CivSimulation {
         }
       }
     }
+  }
+
+  private updateLoyaltyAndRebellions(
+    world: WorldData,
+    dt: number,
+    currentYear: number,
+    cb: CivCallbacks,
+    rebellionsEnabled: boolean
+  ): void {
+    // Group houses by kingdom to evaluate peripheral settlement loyalty cleanly
+    const housesByKingdom = new Map<number, House[]>();
+    for (let i = 0; i < world.houses.length; i++) {
+      const h = world.houses[i];
+      let arr = housesByKingdom.get(h.kingdomId);
+      if (!arr) {
+        arr = [];
+        housesByKingdom.set(h.kingdomId, arr);
+      }
+      arr.push(h);
+    }
+
+    for (let i = world.kingdoms.length - 1; i >= 0; i--) {
+      const k = world.kingdoms[i];
+      const houses = housesByKingdom.get(k.id);
+      if (!houses || houses.length === 0) {
+        k.loyalty = 100;
+        continue;
+      }
+
+      if (!rebellionsEnabled) {
+        for (let j = 0; j < houses.length; j++) {
+          houses[j].loyalty = Math.min(100, (houses[j].loyalty ?? 100) + dt * 6);
+        }
+        k.loyalty = 100;
+        continue;
+      }
+
+      const isLargeEmpire = k.population >= 35 || houses.length >= 11;
+      let minLoyalty = 100;
+      let rebelSeed: House | null = null;
+
+      for (let j = 0; j < houses.length; j++) {
+        const h = houses[j];
+        const curLoy = h.loyalty ?? 100;
+        const dist = Math.hypot(h.x - k.capitalX, h.y - k.capitalY);
+        const isCapitalCore = dist < 12 || h.kind === 'castle' || (h.kind === 'hall' && dist < 14);
+
+        if (isCapitalCore) {
+          h.loyalty = Math.min(100, curLoy + dt * 3.5);
+          continue;
+        }
+
+        const isDistant = dist >= 25 && k.population >= 18;
+        if (isLargeEmpire || isDistant) {
+          const popPressure = Math.max(0, (k.population - 32) * 0.16);
+          const distPressure = dist >= 20 ? (dist - 18) * 0.11 : 0;
+          const warWeariness = k.enemies.length >= 2 ? 0.85 : 0;
+          const drain = (popPressure + distPressure + warWeariness) * dt * 0.72;
+          if (drain > 0.05) {
+            h.loyalty = Math.max(0, curLoy - drain);
+          } else {
+            h.loyalty = Math.min(100, curLoy + dt * 1.4);
+          }
+        } else {
+          h.loyalty = Math.min(100, curLoy + dt * 2.2);
+        }
+
+        if (h.loyalty < minLoyalty) {
+          minLoyalty = h.loyalty;
+        }
+        if (h.loyalty <= 0 && !rebelSeed) {
+          rebelSeed = h;
+        }
+      }
+
+      k.loyalty = Math.round(minLoyalty);
+
+      // Trigger civil war when a distant/overextended settlement hits 0 loyalty
+      if (
+        rebelSeed &&
+        (k.rebellionCooldown ?? 0) <= 0 &&
+        k.population >= 18 &&
+        houses.length >= 6 &&
+        world.kingdoms.length < 18
+      ) {
+        this.triggerRebellion(world, k, rebelSeed, currentYear, cb);
+      }
+    }
+  }
+
+  private triggerRebellion(
+    world: WorldData,
+    parent: Kingdom,
+    seedHouse: House,
+    currentYear: number,
+    cb: CivCallbacks
+  ): void {
+    // Allocate kingdom ID in 1..250
+    let id = this.nextKingdomId++;
+    if (id > 250) {
+      const used = new Set(world.kingdoms.map((k) => k.id));
+      id = 0;
+      for (let cand = 1; cand <= 250; cand++) {
+        if (!used.has(cand)) {
+          id = cand;
+          break;
+        }
+      }
+      if (id === 0) return;
+    }
+
+    const col = this.pickKingdomColor(world, parent.color);
+    const rebel: Kingdom = {
+      id,
+      name: this.pickKingdomName(world, parent.race),
+      race: parent.race,
+      color: col.hex,
+      rgb: col.rgb,
+      capitalX: seedHouse.x,
+      capitalY: seedHouse.y,
+      centerX: seedHouse.x,
+      centerY: seedHouse.y,
+      foundedYear: Math.floor(currentYear),
+      wood: Math.max(18, Math.floor(parent.wood * 0.35)),
+      population: 0,
+      soldiers: 0,
+      houseCount: 0,
+      portCount: 0,
+      boatCount: 0,
+      hasBuiltPort: false,
+      territoryCount: 0,
+      enemies: [],
+      warCooldown: 3,
+      loyalty: 100,
+      rebellionCooldown: 50,
+    };
+
+    parent.wood = Math.max(8, parent.wood - Math.floor(parent.wood * 0.3));
+    parent.rebellionCooldown = 48;
+    world.kingdoms.push(rebel);
+
+    // Transfer houses closer to rebel seed than parent capital (at least seedHouse, up to 45% of parent houses)
+    const parentHouses = world.houses.filter((h) => h.kingdomId === parent.id);
+    const maxRebelHouses = Math.max(2, Math.floor(parentHouses.length * 0.45));
+    const flippedHouses: House[] = [];
+
+    // Sort by distance to seedHouse so a coherent geographic province secedes
+    const sorted = parentHouses
+      .filter((h) => {
+        const dCap = Math.hypot(h.x - parent.capitalX, h.y - parent.capitalY);
+        return h === seedHouse || dCap >= 10;
+      })
+      .sort(
+        (a, b) =>
+          Math.hypot(a.x - seedHouse.x, a.y - seedHouse.y) -
+          Math.hypot(b.x - seedHouse.x, b.y - seedHouse.y)
+      );
+
+    for (let i = 0; i < sorted.length && flippedHouses.length < maxRebelHouses; i++) {
+      const h = sorted[i];
+      const dRebel = Math.hypot(h.x - seedHouse.x, h.y - seedHouse.y);
+      const dCap = Math.hypot(h.x - parent.capitalX, h.y - parent.capitalY);
+      if (h === seedHouse || dRebel <= 14 || dRebel < dCap * 0.82) {
+        h.kingdomId = rebel.id;
+        h.loyalty = 100;
+        if (h === seedHouse) {
+          h.kind = 'hall';
+          h.level = Math.max(2, h.level) as 1 | 2 | 3;
+        }
+        flippedHouses.push(h);
+      }
+    }
+
+    // Reset remaining parent houses loyalty so there's no instant double-rebellion cascade
+    for (let i = 0; i < world.houses.length; i++) {
+      if (world.houses[i].kingdomId === parent.id) {
+        world.houses[i].loyalty = Math.max(70, world.houses[i].loyalty ?? 100);
+      }
+    }
+    parent.loyalty = 80;
+
+    // Flip territory around rebel houses
+    for (let i = 0; i < flippedHouses.length; i++) {
+      const fh = flippedHouses[i];
+      this.claimTerritory(world, rebel.id, fh.x, fh.y, 7.2, true, cb);
+    }
+
+    // Recruit nearby non-king units (at least 4, up to ~42% of parent population)
+    const parentUnits = world.entities.filter(
+      (u) => u.kingdomId === parent.id && u.id !== parent.kingId && u.hp > 0
+    );
+    const desiredRebels = Math.max(4, Math.min(Math.floor(parentUnits.length * 0.42), 18));
+    parentUnits.sort(
+      (a, b) =>
+        Math.hypot(a.x - seedHouse.x, a.y - seedHouse.y) -
+        Math.hypot(b.x - seedHouse.x, b.y - seedHouse.y)
+    );
+    for (let i = 0; i < Math.min(desiredRebels, parentUnits.length); i++) {
+      const u = parentUnits[i];
+      u.kingdomId = rebel.id;
+      u.isKing = false;
+      u.activity = 'wander';
+      // Ensure the rebellion has fighters ready for civil war
+      if (i < Math.ceil(desiredRebels * 0.6)) {
+        u.role = 'soldier';
+      }
+    }
+
+    // Flip any port right beside the rebel province
+    for (let i = 0; i < world.ports.length; i++) {
+      const p = world.ports[i];
+      if (
+        p.kingdomId === parent.id &&
+        Math.hypot(p.x - seedHouse.x, p.y - seedHouse.y) <
+          Math.hypot(p.x - parent.capitalX, p.y - parent.capitalY)
+      ) {
+        p.kingdomId = rebel.id;
+      }
+    }
+
+    this.recomputeKingdomMetrics(world);
+    this.ensureKingdomKing(world, rebel, cb, false);
+
+    // Start civil war immediately!
+    this.declareWar(world, rebel, parent, cb, true);
+
+    soundEngine.playWarHorn();
+    cb.onTerritoryDirty();
+    cb.onDiplomacyWave(seedHouse.x + 0.5, seedHouse.y + 0.5, rebel.color, 14);
+    cb.onDiplomacyWave(seedHouse.x + 0.5, seedHouse.y + 0.5, '#ef4444', 10);
+    cb.onBannerEvent(
+      `¡Rebelión! ${rebel.name} se independizó de ${parent.name} y estalló una guerra civil`,
+      rebel.color,
+      seedHouse.x + 0.5,
+      seedHouse.y + 0.5
+    );
+  }
+
+  private updateAlliances(world: WorldData, currentYear: number, cb: CivCallbacks): void {
+    const dragonCount = world.creatures.filter((c) => c.kind === 'dragon' && c.hp > 0).length;
+    const ufoCount = world.creatures.filter((c) => c.kind === 'ufo' && c.hp > 0).length;
+    const zombieCount = world.creatures.filter((c) => c.kind === 'zombie' && c.hp > 0).length;
+    const demonCount = world.creatures.filter((c) => c.kind === 'demon' && c.hp > 0).length;
+    const skeletonCount = world.creatures.filter((c) => c.kind === 'skeleton' && c.hp > 0).length;
+    const monsterThreatActive =
+      dragonCount > 0 || ufoCount > 0 || zombieCount >= 6 || demonCount >= 3 || skeletonCount >= 8;
+    const monsterThreatCleared =
+      dragonCount === 0 && ufoCount === 0 && zombieCount < 3 && demonCount === 0 && skeletonCount < 3;
+
+    // 1. Maintain or dissolve existing alliances
+    for (let i = world.alliances.length - 1; i >= 0; i--) {
+      const al = world.alliances[i];
+      al.memberIds = al.memberIds.filter((mid) => {
+        const mk = this.getKingdom(world, mid);
+        return Boolean(mk && mk.population > 0);
+      });
+
+      let shouldDissolve = al.memberIds.length < 2 || currentYear >= al.expiresYear;
+      if (!shouldDissolve && al.reason === 'hegemon') {
+        const target =
+          al.targetKingdomId !== undefined
+            ? this.getKingdom(world, al.targetKingdomId)
+            : undefined;
+        if (!target || target.population <= 0) {
+          shouldDissolve = true;
+        } else {
+          let sumPop = 0;
+          for (const mid of al.memberIds) {
+            sumPop += this.getKingdom(world, mid)?.population ?? 0;
+          }
+          const avgPop = sumPop / al.memberIds.length;
+          if (target.population < avgPop * 1.15) {
+            shouldDissolve = true;
+          }
+        }
+      } else if (!shouldDissolve && al.reason === 'monsters' && monsterThreatCleared) {
+        shouldDissolve = true;
+      }
+
+      if (shouldDissolve) {
+        let focusX: number | undefined;
+        let focusY: number | undefined;
+        for (const mid of al.memberIds) {
+          const mk = this.getKingdom(world, mid);
+          if (mk) {
+            mk.allianceId = undefined;
+            if (focusX === undefined) {
+              focusX = mk.centerX + 0.5;
+              focusY = mk.centerY + 0.5;
+            }
+          }
+        }
+        world.alliances.splice(i, 1);
+        cb.onBannerEvent(
+          `Se disolvió la alianza ${al.name} tras concluir su pacto`,
+          '#94a3b8',
+          focusX,
+          focusY
+        );
+        continue;
+      }
+
+      // Enforce peace among allies & shared war against target hegemon
+      for (let aIdx = 0; aIdx < al.memberIds.length; aIdx++) {
+        const mk = this.getKingdom(world, al.memberIds[aIdx]);
+        if (!mk) continue;
+        mk.allianceId = al.id;
+        mk.enemies = mk.enemies.filter((eid) => !al.memberIds.includes(eid));
+
+        if (al.reason === 'hegemon' && al.targetKingdomId !== undefined) {
+          const heg = this.getKingdom(world, al.targetKingdomId);
+          if (heg) {
+            if (!mk.enemies.includes(heg.id)) mk.enemies.push(heg.id);
+            if (!heg.enemies.includes(mk.id)) heg.enemies.push(mk.id);
+          }
+        }
+      }
+    }
+
+    // 2. Form new temporary alliances (max 3 active)
+    if (world.alliances.length >= 3 || world.kingdoms.length < 2) return;
+
+    // 2A. Hegemonic Empire Threat: small kingdoms band together against a giant empire
+    let hegemon: Kingdom | undefined;
+    for (let i = 0; i < world.kingdoms.length; i++) {
+      const k = world.kingdoms[i];
+      if (k.population >= 24 && (!hegemon || k.population > hegemon.population)) {
+        hegemon = k;
+      }
+    }
+
+    if (hegemon && Math.random() < 0.14) {
+      const alreadyTargeted = world.alliances.some(
+        (al) => al.reason === 'hegemon' && al.targetKingdomId === hegemon!.id
+      );
+      if (!alreadyTargeted) {
+        const candidates = world.kingdoms.filter(
+          (k) =>
+            k.id !== hegemon!.id &&
+            k.allianceId === undefined &&
+            k.population >= 4 &&
+            k.population <= hegemon!.population * 0.65
+        );
+        const chosen = this.pickCompatibleAllianceMembers(candidates, 3);
+        if (chosen.length >= 2) {
+          this.createAlliance(world, chosen, 'hegemon', currentYear, cb, hegemon);
+          return;
+        }
+      }
+    }
+
+    // 2B. Monster Plague Threat: Dragon or Zombie outbreak unites vulnerable kingdoms
+    if (monsterThreatActive && Math.random() < 0.18) {
+      const alreadyMonsterPact = world.alliances.some((al) => al.reason === 'monsters');
+      if (!alreadyMonsterPact) {
+        const candidates = world.kingdoms.filter(
+          (k) => k.allianceId === undefined && k.population >= 4
+        );
+        const chosen = this.pickCompatibleAllianceMembers(candidates, 3);
+        if (chosen.length >= 2) {
+          this.createAlliance(world, chosen, 'monsters', currentYear, cb);
+        }
+      }
+    }
+  }
+
+  private pickCompatibleAllianceMembers(candidates: Kingdom[], maxMembers: number): Kingdom[] {
+    if (candidates.length < 2) return [];
+    // Prefer kingdoms that are not currently at war with each other
+    const picked: Kingdom[] = [candidates[0]];
+    for (let i = 1; i < candidates.length && picked.length < maxMembers; i++) {
+      const cand = candidates[i];
+      const hostileToPicked = picked.some((p) => p.enemies.includes(cand.id));
+      if (!hostileToPicked) {
+        picked.push(cand);
+      }
+    }
+    return picked;
+  }
+
+  private createAlliance(
+    world: WorldData,
+    members: Kingdom[],
+    reason: AllianceReason,
+    currentYear: number,
+    cb: CivCallbacks,
+    targetHegemon?: Kingdom
+  ): void {
+    const id = this.nextAllianceId++;
+    const color = ALLIANCE_COLORS[(id - 1) % ALLIANCE_COLORS.length];
+    const name = this.pickAllianceName(world);
+    const durationYears = reason === 'hegemon' ? 28 : 20;
+
+    const alliance: Alliance = {
+      id,
+      name,
+      color,
+      memberIds: members.map((m) => m.id),
+      reason,
+      targetKingdomId: targetHegemon?.id,
+      formedYear: Math.floor(currentYear),
+      expiresYear: Math.floor(currentYear) + durationYears,
+    };
+    world.alliances.push(alliance);
+
+    let sumX = 0;
+    let sumY = 0;
+    for (let i = 0; i < members.length; i++) {
+      const m = members[i];
+      m.allianceId = id;
+      m.enemies = m.enemies.filter((eid) => !alliance.memberIds.includes(eid));
+      sumX += m.centerX;
+      sumY += m.centerY;
+      cb.onDiplomacyWave(m.centerX + 0.5, m.centerY + 0.5, color, 11);
+
+      if (targetHegemon) {
+        if (!m.enemies.includes(targetHegemon.id)) m.enemies.push(targetHegemon.id);
+        if (!targetHegemon.enemies.includes(m.id)) targetHegemon.enemies.push(m.id);
+      }
+    }
+
+    const avgX = sumX / members.length + 0.5;
+    const avgY = sumY / members.length + 0.5;
+    const names = members.map((m) => m.name).join(' y ');
+    soundEngine.playPeaceChime();
+    cb.onBannerEvent(
+      reason === 'hegemon' && targetHegemon
+        ? `¡Alianza! ${names} formaron ${name} contra ${targetHegemon.name}`
+        : `¡Alianza! ${names} formaron ${name} ante la amenaza monstruosa`,
+      color,
+      avgX,
+      avgY
+    );
   }
 
   private conquerKingdom(
@@ -2090,6 +3048,7 @@ export class CivSimulation {
         world.houses[i].kingdomId = victorId;
         world.houses[i].race = victor.race;
         world.houses[i].hp = world.houses[i].maxHp;
+        world.houses[i].loyalty = 75;
       }
     }
 
@@ -2115,9 +3074,12 @@ export class CivSimulation {
       }
     }
 
-    // Clean up enemy references & remove fallen kingdom
+    // Clean up enemy & alliance references & remove fallen kingdom
     for (const k of world.kingdoms) {
       k.enemies = k.enemies.filter((id) => id !== loserId);
+    }
+    for (const al of world.alliances) {
+      al.memberIds = al.memberIds.filter((id) => id !== loserId);
     }
     const idx = world.kingdoms.indexOf(loser);
     if (idx !== -1) world.kingdoms.splice(idx, 1);
@@ -2127,7 +3089,12 @@ export class CivSimulation {
     cb.onTerritoryDirty();
     cb.onDiplomacyWave(loser.centerX + 0.5, loser.centerY + 0.5, victor.color, 16);
     soundEngine.playKingdomFounded();
-    cb.onBannerEvent(`¡${victor.name} conquistó ${loser.name}!`, victor.color);
+    cb.onBannerEvent(
+      `¡${victor.name} conquistó ${loser.name}!`,
+      victor.color,
+      loser.centerX + 0.5,
+      loser.centerY + 0.5
+    );
     this.recomputeKingdomMetrics(world);
   }
 
@@ -2141,10 +3108,13 @@ export class CivSimulation {
     for (const other of world.kingdoms) {
       other.enemies = other.enemies.filter((id) => id !== k.id);
     }
+    for (const al of world.alliances) {
+      al.memberIds = al.memberIds.filter((id) => id !== k.id);
+    }
     const idx = world.kingdoms.indexOf(k);
     if (idx !== -1) world.kingdoms.splice(idx, 1);
     cb.onTerritoryDirty();
-    cb.onBannerEvent(`${k.name} ha caído`, '#94a3b8');
+    cb.onBannerEvent(`${k.name} ha caído`, '#94a3b8', k.centerX + 0.5, k.centerY + 0.5);
   }
 
   // ---- Naval System: Ports & Transport Boats ----
@@ -2300,7 +3270,7 @@ export class CivSimulation {
 
       if (!k.hasBuiltPort) {
         k.hasBuiltPort = true;
-        cb.onBannerEvent(`${k.name} construyó su primer puerto`, k.color);
+        cb.onBannerEvent(`${k.name} construyó su primer puerto`, k.color, site.x + 0.5, site.y + 0.5);
       }
     }
   }
@@ -2491,7 +3461,9 @@ export class CivSimulation {
             if (enemy) {
               cb.onBannerEvent(
                 `¡${kingdom.name} lanzó una invasión naval contra ${enemy.name}!`,
-                '#ef4444'
+                '#ef4444',
+                boat.destLandX + 0.5,
+                boat.destLandY + 0.5
               );
             }
           }
@@ -2606,7 +3578,7 @@ export class CivSimulation {
       }
 
       cb.onDiplomacyWave(landX + 0.5, landY + 0.5, kingdom.color, 9);
-      cb.onBannerEvent(`${kingdom.name} colonizó una nueva isla`, kingdom.color);
+      cb.onBannerEvent(`${kingdom.name} colonizó una nueva isla`, kingdom.color, landX + 0.5, landY + 0.5);
     } else if (isInvasion && landed.length > 0) {
       // Empower disembarked raiders to immediately storm enemy settlements
       for (let i = 0; i < landed.length; i++) {

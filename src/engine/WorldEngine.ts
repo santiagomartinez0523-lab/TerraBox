@@ -11,6 +11,7 @@ import {
   BuildingKind,
   Creature,
   CreatureKind,
+  DEFAULT_WORLD_LAWS,
   GamePhase,
   House,
   HudSnapshot,
@@ -23,17 +24,32 @@ import {
   WorldBannerEvent,
   WorldData,
   WorldEntity,
+  WorldLaws,
   WorldPreset,
   WorldSizeId,
 } from './types';
 import { computeWorldStats, generateWorld } from './worldGen';
 import { ChronicleEntry, loadWorldFromStorage, saveWorldToStorage } from './worldStorage';
 
+type CloudKind = 'fair' | 'rain' | 'storm';
+
 interface PixelCloud {
   x: number; // world tile coords
   y: number;
   speed: number; // tiles per second
+  kind: CloudKind;
+  rainAccum: number;
+  lightningTimer: number;
+  flashTimer: number;
   puffs: Array<{ dx: number; dy: number; w: number; h: number }>;
+}
+
+interface EventPingEffect {
+  x: number;
+  y: number;
+  life: number;
+  maxLife: number;
+  color: string;
 }
 
 interface CameraState {
@@ -60,6 +76,8 @@ interface MeteorProjectile {
   elapsed: number;
   duration: number;
   craterRadius: number;
+  isNatural?: boolean;
+  regionLabel?: string;
 }
 
 interface ShockwaveEffect {
@@ -119,6 +137,16 @@ const TOOL_PARTICLE_COLORS: Record<string, string[]> = {
   forest: ['#2d8237', '#49a846', '#1e5c29'],
   lava: ['#ff5e1a', '#ff9b24', '#ffe066'],
   fire: ['#ff6a1a', '#ffaa24', '#fff08a'],
+  biome_enchanted: ['#2dd4bf', '#5eead4', '#fde047'],
+  biome_corrupt: ['#6b21a8', '#9333ea', '#3b1557'],
+  biome_infernal: ['#dc2626', '#f97316', '#3b1819'],
+  biome_desert: ['#e5b962', '#f2cf7e', '#57ad4c'],
+  biome_swamp: ['#3d5c32', '#4d3d28', '#5d8573'],
+  divine_magnet: ['#38bdf8', '#7dd3fc', '#e0f2fe'],
+  madness: ['#c084fc', '#e879f9', '#7e22ce'],
+  blessing_shield: ['#fde047', '#fef08a', '#ffffff'],
+  infinity_coin: ['#fbbf24', '#fde047', '#f59e0b'],
+  grey_goo: ['#94a3b8', '#cbd5e1', '#475569'],
 };
 
 const MAX_PARTICLES = 460;
@@ -181,6 +209,12 @@ export class WorldEngine {
   private flashAlpha = 0;
   private flashColor = '#ffffff';
 
+  // World Laws & autonomous disaster scheduler
+  private worldLaws: WorldLaws = { ...DEFAULT_WORLD_LAWS };
+  private nextDisasterYear = 19;
+  private cameraFocusTarget: { x: number; y: number } | null = null;
+  private eventPing: EventPingEffect | null = null;
+
   // Active disaster VFX
   private particles: RenderParticle[] = [];
   private lightningBolts: LightningBolt[] = [];
@@ -203,6 +237,8 @@ export class WorldEngine {
   private lastPaintTileY = -1;
   private hoverTileX = -1;
   private hoverTileY = -1;
+  private hoverWorldX = 100;
+  private hoverWorldY = 70;
   private pointerInside = false;
 
   // Viewport geometry
@@ -216,14 +252,52 @@ export class WorldEngine {
   private fpsSamples: number[] = [];
   private currentFps = 60;
   private hudEmitAccum = 0;
+  private minimapAccum = 0;
+  private lastHudKey = '';
+  private pendingEvents: WorldBannerEvent[] = [];
   private onHudUpdate: (snapshot: HudSnapshot) => void;
   private onCursorModeChange?: (mode: 'paint' | 'grab' | 'grabbing' | 'inspect') => void;
-  private onBannerEvent?: (event: WorldBannerEvent) => void;
+  private onCanvasPointerDown?: () => void;
 
   // Reusable scratch buffers (resized dynamically with world dimensions)
   private fireNext = new Uint8Array(200 * 140);
+  private greyGooNext = new Uint8Array(200 * 140);
+  private activeGreyGooCount = 0;
+  private greyGooTickAccum = 0;
   private civCallbacks: CivCallbacks;
   private creatureCallbacks: CreatureCallbacks;
+
+  // Special biome live simulation state (kept strictly outside React)
+  private corruptRevivals: Array<{ x: number; y: number; timer: number }> = [];
+  private infernalSpawnAccum = 0;
+  private demonBannerCooldown = 0;
+  private biomeAmbientAccum = 0;
+
+  // Classic WorldBox powers state (Divine Magnet, Infinity Coin, Crashing UFOs, Controllable Crabzilla)
+  private magnetUnitIds = new Set<number>();
+  private magnetCreatureIds = new Set<number>();
+  private magnetActive = false;
+  private magnetSoundAccum = 0;
+  private coinFlashTimer = 0;
+  private crashingUfos: Array<{
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    alt: number;
+    spin: number;
+  }> = [];
+  private crabzilla: {
+    x: number;
+    y: number;
+    facing: 1 | -1;
+    legPhase: number;
+    laserActive: boolean;
+    laserTargetX: number;
+    laserTargetY: number;
+    laserDamageAccum: number;
+    stompAccum: number;
+  } | null = null;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -231,7 +305,7 @@ export class WorldEngine {
     initialSize: WorldSizeId,
     onHudUpdate: (snapshot: HudSnapshot) => void,
     onCursorModeChange?: (mode: 'paint' | 'grab' | 'grabbing' | 'inspect') => void,
-    onBannerEvent?: (event: WorldBannerEvent) => void
+    onCanvasPointerDown?: () => void
   ) {
     this.canvas = canvas;
     const ctx = canvas.getContext('2d', { alpha: false });
@@ -241,7 +315,7 @@ export class WorldEngine {
 
     this.onHudUpdate = onHudUpdate;
     this.onCursorModeChange = onCursorModeChange;
-    this.onBannerEvent = onBannerEvent;
+    this.onCanvasPointerDown = onCanvasPointerDown;
 
     // Offscreen border overlay canvas
     this.borderCanvas = document.createElement('canvas');
@@ -348,10 +422,21 @@ export class WorldEngine {
           color,
         });
       },
-      onBannerEvent: (text, accent) => {
-        this.emitWorldEvent(text, accent);
+      onBannerEvent: (text, accent, x, y, isDisaster) => {
+        this.emitWorldEvent(text, accent, x, y, isDisaster);
       },
-      onFireArrow: (sx, sy, tx, ty, color, damage, attackerKingdomId, targetKind, targetId) => {
+      onFireArrow: (
+        sx,
+        sy,
+        tx,
+        ty,
+        color,
+        damage,
+        attackerKingdomId,
+        targetKind,
+        targetId,
+        attackerEntityId
+      ) => {
         if (this.arrows.length >= 120) return;
         const dx = tx - sx;
         const dy = ty - sy;
@@ -372,9 +457,28 @@ export class WorldEngine {
           color,
           damage,
           attackerKingdomId,
+          attackerEntityId,
           targetKind,
           targetId,
         });
+      },
+      onIgniteTile: (tx, ty) => {
+        if (tx < 0 || tx >= this.world.width || ty < 0 || ty >= this.world.height) return;
+        const idx = ty * this.world.width + tx;
+        const tile = this.world.tiles[idx] as TileType;
+        if (
+          tile === TileType.DEEP_WATER ||
+          tile === TileType.SHALLOW_WATER ||
+          tile === TileType.MOUNTAIN ||
+          tile === TileType.SNOW ||
+          tile === TileType.LAVA
+        ) {
+          return;
+        }
+        if (this.world.fire[idx] === 0) {
+          this.world.fire[idx] = 1;
+          this.activeFireCount++;
+        }
       },
       onForgeSparks: (x, y, isCampfire = false) => {
         const count = isCampfire ? 3 : 4;
@@ -396,6 +500,7 @@ export class WorldEngine {
           });
         }
       },
+      onUnitDied: (x, y) => this.handleUnitDiedAt(x, y),
     };
 
     this.creatureCallbacks = {
@@ -476,16 +581,37 @@ export class WorldEngine {
         }
       },
       onDiplomacyWave: (x, y, color, maxR) => this.civCallbacks.onDiplomacyWave(x, y, color, maxR),
-      onBannerEvent: (text, accent) => this.emitWorldEvent(text, accent),
+      onBannerEvent: (text, accent, x, y, isDisaster) =>
+        this.emitWorldEvent(text, accent, x, y, isDisaster),
       onCivChanged: () => {
         this.territoryDirty = true;
         this.civSim.recomputeKingdomMetrics(this.world);
+      },
+      onUnitDied: (x, y) => this.handleUnitDiedAt(x, y),
+      onUfoCrash: (x, y) => this.spawnCrashingUfo(x, y),
+      onUfoLaser: (sx, sy, tx, ty) => {
+        for (let i = 0; i < 3; i++) {
+          const t = Math.random();
+          this.pushParticle({
+            kind: 'spark',
+            x: sx + (tx - sx) * t + (Math.random() - 0.5) * 0.6,
+            y: sy + (ty - sy) * t + (Math.random() - 0.5) * 0.6,
+            vx: (Math.random() - 0.5) * 6,
+            vy: -2 - Math.random() * 5,
+            gravity: 6,
+            life: 0,
+            maxLife: 0.22 + Math.random() * 0.16,
+            color: i === 0 ? '#bbf7d0' : '#4ade80',
+            size: 1.0,
+          });
+        }
       },
     };
 
     this.world = generateWorld(initialPreset, initialSize);
     this.syncWorldBuffers();
     this.initClouds();
+    this.scheduleNextDisasterYear(1, true);
     this.renderer.bakeFullWorld(this.world);
     this.refreshWorldStats();
 
@@ -509,6 +635,9 @@ export class WorldEngine {
     if (this.fireNext.length !== w * h) {
       this.fireNext = new Uint8Array(w * h);
     }
+    if (this.greyGooNext.length !== w * h) {
+      this.greyGooNext = new Uint8Array(w * h);
+    }
   }
 
   public attachMinimapCanvas(canvas: HTMLCanvasElement | null): void {
@@ -530,9 +659,59 @@ export class WorldEngine {
   public panCameraToNormalized(nx: number, ny: number): void {
     const clampedNx = Math.max(0, Math.min(1, nx));
     const clampedNy = Math.max(0, Math.min(1, ny));
+    this.cameraFocusTarget = null;
     this.camera.x = clampedNx * this.world.width;
     this.camera.y = clampedNy * this.world.height;
     this.clampCamera();
+    this.drawMinimap();
+  }
+
+  public focusCameraOnTile(tx: number, ty: number, accent = '#f8d264'): void {
+    const clampedX = Math.max(2, Math.min(this.world.width - 2, tx));
+    const clampedY = Math.max(2, Math.min(this.world.height - 2, ty));
+    this.cameraFocusTarget = { x: clampedX, y: clampedY };
+    const comfortableZoom = this.world.width > 350 ? 6.5 : this.world.width > 250 ? 7.5 : 8.5;
+    if (this.camera.targetZoom < comfortableZoom) {
+      this.camera.targetZoom = Math.min(36, comfortableZoom);
+    }
+    this.eventPing = {
+      x: clampedX,
+      y: clampedY,
+      life: 0,
+      maxLife: 1.75,
+      color: accent,
+    };
+  }
+
+  public setWorldLaws(laws: WorldLaws): void {
+    const prevWeather = this.worldLaws.dynamicWeather;
+    const prevIntensity = this.worldLaws.disasterIntensity;
+    const prevAuto = this.worldLaws.autoDisasters;
+    this.worldLaws = { ...laws };
+
+    if (!laws.dynamicWeather && prevWeather) {
+      for (let i = 0; i < this.clouds.length; i++) {
+        this.clouds[i].kind = 'fair';
+        this.clouds[i].flashTimer = 0;
+      }
+    } else if (laws.dynamicWeather && !prevWeather) {
+      // Seed a couple of rain/storm clouds right away when dynamic weather is turned back on
+      let seeded = 0;
+      for (let i = 0; i < this.clouds.length && seeded < 3; i++) {
+        if (i % 3 === 0) {
+          this.clouds[i].kind = seeded === 0 ? 'storm' : 'rain';
+          this.clouds[i].lightningTimer = 3.5 + Math.random() * 4;
+          seeded++;
+        }
+      }
+    }
+
+    if (
+      laws.autoDisasters &&
+      (!prevAuto || laws.disasterIntensity !== prevIntensity)
+    ) {
+      this.scheduleNextDisasterYear(this.yearFloat, this.yearFloat < 15);
+    }
   }
 
   public destroy(): void {
@@ -553,8 +732,45 @@ export class WorldEngine {
   }
 
   public setTool(tool: ToolId): void {
+    if (this.activeTool === 'divine_magnet' && tool !== 'divine_magnet') {
+      this.releaseDivineMagnet();
+    }
     this.activeTool = tool;
     this.updateCursorMode();
+  }
+
+  public exitCrabzilla(): void {
+    if (!this.crabzilla) return;
+    const { x, y } = this.crabzilla;
+    this.crabzilla = null;
+    this.isPainting = false;
+    soundEngine.playCrabzillaRoar();
+    this.shockwaves.push({
+      x,
+      y,
+      radius: 1,
+      maxRadius: 11,
+      life: 0,
+      maxLife: 0.55,
+      color: '#ef4444',
+    });
+    for (let i = 0; i < 16; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const spd = 4 + Math.random() * 10;
+      this.pushParticle({
+        kind: 'spark',
+        x,
+        y,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd - 3,
+        gravity: 12,
+        life: 0,
+        maxLife: 0.4 + Math.random() * 0.25,
+        color: i % 2 === 0 ? '#ef4444' : '#fde047',
+        size: 1.3,
+      });
+    }
+    this.emitHudSnapshot(true);
   }
 
   public setBrushSize(size: BrushSizeId): void {
@@ -576,16 +792,25 @@ export class WorldEngine {
 
   public clearInspection(): void {
     this.inspectedTarget = null;
-    this.emitHudSnapshot();
+    this.emitHudSnapshot(true);
   }
 
   public inspectKingdom(kingdomId: number): void {
     this.inspectedTarget = { kind: 'kingdom', id: kingdomId };
-    this.emitHudSnapshot();
+    this.emitHudSnapshot(true);
+  }
+
+  public inspectUnit(unitId: number): void {
+    this.inspectedTarget = { kind: 'unit', id: unitId };
+    const unit = this.world.entities.find((e) => e.id === unitId);
+    if (unit) {
+      this.focusCameraOnTile(unit.x, unit.y, '#f8d264');
+    }
+    this.emitHudSnapshot(true);
   }
 
   public saveToLocalStorage(chronicle: ChronicleEntry[]): boolean {
-    const ok = saveWorldToStorage(this.world, this.yearFloat, chronicle);
+    const ok = saveWorldToStorage(this.world, this.yearFloat, chronicle, this.worldLaws);
     if (ok) {
       soundEngine.playSaveLoadChime(false);
     }
@@ -597,25 +822,31 @@ export class WorldEngine {
     sizeId: WorldSizeId;
     year: number;
     chronicle: ChronicleEntry[];
+    worldLaws: WorldLaws;
   } | null {
     const loaded = loadWorldFromStorage();
     if (!loaded) return null;
 
     this.world = loaded.world;
+    this.worldLaws = { ...loaded.worldLaws };
     this.syncWorldBuffers();
     this.initClouds();
     this.yearFloat = loaded.year;
+    this.scheduleNextDisasterYear(this.yearFloat, this.yearFloat < 15);
     this.civSim.syncIdsFromWorld(this.world);
     this.creatureSim.syncIdsFromWorld(this.world);
 
     let fireCnt = 0;
     let lavaCnt = 0;
+    let gooCnt = 0;
     for (let i = 0; i < this.world.tiles.length; i++) {
       if (this.world.fire[i] > 0) fireCnt++;
       if (this.world.tiles[i] === TileType.LAVA) lavaCnt++;
+      if (this.world.greyGoo && this.world.greyGoo[i] > 0) gooCnt++;
     }
     this.activeFireCount = fireCnt;
     this.activeLavaCount = lavaCnt;
+    this.activeGreyGooCount = gooCnt;
 
     this.particles.length = 0;
     this.lightningBolts.length = 0;
@@ -626,21 +857,36 @@ export class WorldEngine {
     this.tornadoes.length = 0;
     this.quakeCracks.length = 0;
     this.arrows.length = 0;
+    this.corruptRevivals.length = 0;
+    this.crashingUfos.length = 0;
+    this.crabzilla = null;
+    this.magnetActive = false;
+    this.magnetUnitIds.clear();
+    this.magnetCreatureIds.clear();
+    this.coinFlashTimer = 0;
+    this.infernalSpawnAccum = 0;
+    this.demonBannerCooldown = 0;
+    this.biomeAmbientAccum = 0;
+    this.cameraFocusTarget = null;
+    this.eventPing = null;
     this.inspectedTarget = null;
     this.territoryDirty = true;
 
+    this.pendingEvents.length = 0;
+    this.lastHudKey = '';
     this.renderer.bakeFullWorld(this.world);
     this.civSim.recomputeKingdomMetrics(this.world);
     this.refreshWorldStats();
     this.fitCameraToWorld(false);
     soundEngine.playSaveLoadChime(true);
-    this.emitHudSnapshot();
+    this.emitHudSnapshot(true);
 
     return {
       preset: this.world.preset,
       sizeId: this.world.sizeId,
       year: Math.floor(this.yearFloat),
       chronicle: loaded.chronicle,
+      worldLaws: { ...this.worldLaws },
     };
   }
 
@@ -702,15 +948,33 @@ export class WorldEngine {
     return { dataUrl: expCanvas.toDataURL('image/png'), year: Math.floor(this.yearFloat) };
   }
 
-  private emitWorldEvent(text: string, accent: string): void {
-    if (this.onBannerEvent) {
-      this.onBannerEvent({
-        text,
-        accent,
-        year: Math.floor(this.yearFloat),
-        id: this.nextEventId++,
-      });
+  private emitWorldEvent(
+    text: string,
+    accent: string,
+    x?: number,
+    y?: number,
+    isDisaster?: boolean
+  ): void {
+    if (this.pendingEvents.length >= 20) {
+      this.pendingEvents.shift();
     }
+    this.pendingEvents.push({
+      text,
+      accent,
+      year: Math.floor(this.yearFloat),
+      id: this.nextEventId++,
+      x,
+      y,
+      isDisaster,
+    });
+  }
+
+  private pickCloudKind(): CloudKind {
+    if (!this.worldLaws.dynamicWeather) return 'fair';
+    const r = Math.random();
+    if (r < 0.11) return 'storm';
+    if (r < 0.35) return 'rain';
+    return 'fair';
   }
 
   private initClouds(): void {
@@ -736,10 +1000,15 @@ export class WorldEngine {
 
     const cloudCount = w > 350 ? 26 : w > 250 ? 18 : 11;
     for (let i = 0; i < cloudCount; i++) {
+      const kind = this.pickCloudKind();
       this.clouds.push({
         x: (i / cloudCount) * (w + 40) - 20 + Math.random() * 14,
         y: 6 + ((i * 19 + Math.random() * 16) % Math.max(16, h - 18)),
-        speed: 1.1 + Math.random() * 1.4,
+        speed: (kind === 'storm' ? 1.65 : 1.1) + Math.random() * 1.35,
+        kind,
+        rainAccum: Math.random() * 0.25,
+        lightningTimer: 3.5 + Math.random() * 5.5,
+        flashTimer: 0,
         puffs: shapes[i % shapes.length],
       });
     }
@@ -756,8 +1025,12 @@ export class WorldEngine {
     this.territoryDirty = true;
     this.inspectedTarget = null;
     this.yearFloat = 1;
+    this.scheduleNextDisasterYear(1, true);
+    this.cameraFocusTarget = null;
+    this.eventPing = null;
     this.activeFireCount = 0;
     this.activeLavaCount = 0;
+    this.activeGreyGooCount = 0;
     this.particles.length = 0;
     this.lightningBolts.length = 0;
     this.meteors.length = 0;
@@ -767,12 +1040,24 @@ export class WorldEngine {
     this.tornadoes.length = 0;
     this.quakeCracks.length = 0;
     this.arrows.length = 0;
+    this.corruptRevivals.length = 0;
+    this.crashingUfos.length = 0;
+    this.crabzilla = null;
+    this.magnetActive = false;
+    this.magnetUnitIds.clear();
+    this.magnetCreatureIds.clear();
+    this.coinFlashTimer = 0;
+    this.infernalSpawnAccum = 0;
+    this.demonBannerCooldown = 0;
+    this.biomeAmbientAccum = 0;
     this.shakeIntensity = 0;
     this.flashAlpha = 0;
+    this.pendingEvents.length = 0;
+    this.lastHudKey = '';
     this.refreshWorldStats();
     this.fitCameraToWorld(this.phase === 'TITLE');
     soundEngine.playWorldGenerated();
-    this.emitHudSnapshot();
+    this.emitHudSnapshot(true);
   }
 
   public fitCameraToWorld(instant = false): void {
@@ -785,6 +1070,7 @@ export class WorldEngine {
     const fitZoom = Math.min(availW / w, availH / h);
     const clampedZoom = Math.max(0.85, Math.min(18, fitZoom));
 
+    this.cameraFocusTarget = null;
     this.camera.x = w / 2;
     this.camera.y = h / 2;
     this.camera.targetZoom = clampedZoom;
@@ -875,6 +1161,7 @@ export class WorldEngine {
     if (this.phase === 'TITLE') return;
 
     this.pointerInside = true;
+    this.onCanvasPointerDown?.();
 
     if (e.button === 2 || e.button === 1 || (e.button === 0 && this.isSpaceHeld)) {
       e.preventDefault();
@@ -890,13 +1177,34 @@ export class WorldEngine {
       const { wx, wy } = this.screenToWorld(e.clientX, e.clientY);
       const tx = Math.floor(wx);
       const ty = Math.floor(wy);
+      this.hoverWorldX = wx;
+      this.hoverWorldY = wy;
       this.hoverTileX = tx;
       this.hoverTileY = ty;
+
+      // When piloting Crabzilla, holding left-click fires twin converging lasers!
+      if (this.crabzilla) {
+        this.isPainting = true;
+        this.crabzilla.laserActive = true;
+        this.crabzilla.laserTargetX = wx;
+        this.crabzilla.laserTargetY = wy;
+        this.canvas.setPointerCapture(e.pointerId);
+        return;
+      }
 
       if (tx < 0 || tx >= this.world.width || ty < 0 || ty >= this.world.height) return;
 
       if (this.isClickStrikeTool(this.activeTool)) {
         this.triggerClickStrike(this.activeTool, tx, ty, wx, wy);
+        return;
+      }
+
+      if (this.activeTool === 'divine_magnet') {
+        this.isPainting = true;
+        this.magnetActive = true;
+        this.magnetSoundAccum = 0;
+        this.canvas.setPointerCapture(e.pointerId);
+        soundEngine.playMagnetHum();
         return;
       }
 
@@ -917,6 +1225,7 @@ export class WorldEngine {
       this.panLastClientX = e.clientX;
       this.panLastClientY = e.clientY;
 
+      this.cameraFocusTarget = null;
       this.camera.x -= dx / this.camera.zoom;
       this.camera.y -= dy / this.camera.zoom;
       this.clampCamera();
@@ -926,8 +1235,20 @@ export class WorldEngine {
     const { wx, wy } = this.screenToWorld(e.clientX, e.clientY);
     const tx = Math.floor(wx);
     const ty = Math.floor(wy);
+    this.hoverWorldX = wx;
+    this.hoverWorldY = wy;
     this.hoverTileX = tx;
     this.hoverTileY = ty;
+
+    if (this.crabzilla) {
+      this.crabzilla.laserTargetX = wx;
+      this.crabzilla.laserTargetY = wy;
+      return;
+    }
+
+    if (this.activeTool === 'divine_magnet') {
+      return;
+    }
 
     if (this.isPainting && this.phase === 'PLAYING') {
       this.paintStrokeLine(this.lastPaintTileX, this.lastPaintTileY, tx, ty);
@@ -940,6 +1261,12 @@ export class WorldEngine {
     if (this.isPanning) {
       this.isPanning = false;
       this.updateCursorMode();
+    }
+    if (this.magnetActive) {
+      this.releaseDivineMagnet();
+    }
+    if (this.crabzilla) {
+      this.crabzilla.laserActive = false;
     }
     if (this.isPainting) {
       this.isPainting = false;
@@ -1025,6 +1352,12 @@ export class WorldEngine {
     this.isSpaceHeld = false;
     this.isPanning = false;
     this.isPainting = false;
+    if (this.magnetActive) {
+      this.releaseDivineMagnet();
+    }
+    if (this.crabzilla) {
+      this.crabzilla.laserActive = false;
+    }
     this.updateCursorMode();
   };
 
@@ -1217,13 +1550,16 @@ export class WorldEngine {
       tool === 'spawn_zombie' ||
       tool === 'spawn_dragon' ||
       tool === 'spawn_sheep' ||
-      tool === 'spawn_wolf'
+      tool === 'spawn_wolf' ||
+      tool === 'spawn_ufo'
     ) {
       const kind: CreatureKind =
         tool === 'spawn_zombie'
           ? 'zombie'
           : tool === 'spawn_dragon'
           ? 'dragon'
+          : tool === 'spawn_ufo'
+          ? 'ufo'
           : tool === 'spawn_sheep'
           ? 'sheep'
           : 'wolf';
@@ -1245,6 +1581,10 @@ export class WorldEngine {
         this.creatureCallbacks
       );
       this.emitHudSnapshot();
+    } else if (tool === 'spawn_crabzilla') {
+      this.spawnCrabzillaAt(wx, wy);
+    } else if (tool === 'infinity_coin') {
+      this.triggerInfinityCoin();
     } else if (tool === 'provoke_war') {
       this.civSim.provokeWarAt(this.world, cx, cy, this.civCallbacks);
       this.emitHudSnapshot();
@@ -1306,7 +1646,7 @@ export class WorldEngine {
         cr.hitFlash = 1;
         if (cr.hp <= 0) {
           if (cr.kind === 'dragon') {
-            this.emitWorldEvent('¡Un Dragón ha sido derrotado!', '#f8d264');
+            this.emitWorldEvent('¡Un Dragón ha sido derrotado!', '#f8d264', cr.x, cr.y);
           }
           this.world.creatures.splice(i, 1);
         }
@@ -1327,20 +1667,22 @@ export class WorldEngine {
     }
   }
 
-  private strikeLightning(cx: number, cy: number): void {
-    soundEngine.playLightning();
+  private strikeLightning(cx: number, cy: number, fromStorm = false): void {
+    if (!fromStorm || this.isNearCamera(cx, cy, 80)) {
+      soundEngine.playLightning();
+    }
 
-    const topY = Math.min(-18, cy - 58);
-    const segments = 11;
+    const topY = fromStorm ? cy - 22 : Math.min(-18, cy - 58);
+    const segments = fromStorm ? 7 : 11;
     const points: Array<{ x: number; y: number }> = [];
-    let curX = cx + (Math.random() - 0.5) * 14;
+    let curX = cx + (Math.random() - 0.5) * (fromStorm ? 6 : 14);
     for (let i = 0; i <= segments; i++) {
       const t = i / segments;
       const py = topY + (cy + 0.5 - topY) * t;
       const px =
         i === segments
           ? cx + 0.5
-          : curX + (cx + 0.5 - curX) * (t * 0.55) + (Math.random() - 0.5) * 5.2;
+          : curX + (cx + 0.5 - curX) * (t * 0.55) + (Math.random() - 0.5) * (fromStorm ? 3.2 : 5.2);
       points.push({ x: px, y: py });
       curX = px;
     }
@@ -1355,17 +1697,18 @@ export class WorldEngine {
 
     this.lightningBolts.push({ points, branch, life: 0, maxLife: 0.28 });
     this.flashColor = '#dcf6ff';
-    this.flashAlpha = 0.42;
-    this.shakeIntensity = Math.max(this.shakeIntensity, 6.5);
+    this.flashAlpha = Math.max(this.flashAlpha, fromStorm ? 0.16 : 0.42);
+    this.shakeIntensity = Math.max(this.shakeIntensity, fromStorm ? 2.2 : 6.5);
 
-    const brushScale =
-      this.activeBrushSize === 'pixel'
-        ? 0.75
-        : this.activeBrushSize === 'small'
-        ? 0.9
-        : this.activeBrushSize === 'medium'
-        ? 1.15
-        : 1.5;
+    const brushScale = fromStorm
+      ? 0.78
+      : this.activeBrushSize === 'pixel'
+      ? 0.75
+      : this.activeBrushSize === 'small'
+      ? 0.9
+      : this.activeBrushSize === 'medium'
+      ? 1.15
+      : 1.5;
     const craterR = 2.6 * brushScale;
     const fireR = 5.0 * brushScale;
     const maxR = Math.ceil(fireR);
@@ -1453,19 +1796,31 @@ export class WorldEngine {
     this.civSim.recomputeKingdomMetrics(this.world);
     this.refreshWorldStats();
 
-    const nowMs = performance.now();
-    if (nowMs - this.lastLightningLogTime > 3200) {
-      this.lastLightningLogTime = nowMs;
-      this.emitWorldEvent('Un rayo golpeó la tierra', '#7ce8ff');
+    if (!fromStorm) {
+      const nowMs = performance.now();
+      if (nowMs - this.lastLightningLogTime > 3200) {
+        this.lastLightningLogTime = nowMs;
+        this.emitWorldEvent('Un rayo golpeó la tierra', '#7ce8ff', cx + 0.5, cy + 0.5, true);
+      }
     }
   }
 
-  private createVolcano(cx: number, cy: number): void {
+  private createVolcano(
+    cx: number,
+    cy: number,
+    isNatural = false,
+    regionLabel?: string
+  ): void {
     soundEngine.playVolcanoSpawn();
-    this.shakeIntensity = Math.max(this.shakeIntensity, 4.5);
+    this.shakeIntensity = Math.max(this.shakeIntensity, isNatural ? 3.5 : 4.5);
 
-    const coneR =
-      this.activeBrushSize === 'large' ? 7.5 : this.activeBrushSize === 'pixel' ? 4.2 : 5.6;
+    const coneR = isNatural
+      ? 5.2
+      : this.activeBrushSize === 'large'
+      ? 7.5
+      : this.activeBrushSize === 'pixel'
+      ? 4.2
+      : 5.6;
     const craterR = Math.max(1.3, coneR * 0.34);
     const maxR = Math.ceil(coneR);
     const w = this.world.width;
@@ -1503,13 +1858,26 @@ export class WorldEngine {
 
     const exists = this.world.volcanoes.some((v) => Math.hypot(v.x - cx, v.y - cy) < 3.5);
     if (!exists) {
-      this.world.volcanoes.push({ x: cx, y: cy, cooldown: 0.35 });
+      this.world.volcanoes.push({
+        x: cx,
+        y: cy,
+        cooldown: 0.35,
+        remainingLife: isNatural ? 15 + Math.random() * 3.5 : undefined,
+      });
     }
 
     this.renderer.bakeRegion(this.world, minX, minY, maxX, maxY);
     this.spawnVolcanoEruptionBurst(cx, cy);
     this.refreshWorldStats();
-    this.emitWorldEvent('Un volcán entró en erupción', '#f04e18');
+    this.emitWorldEvent(
+      isNatural && regionLabel
+        ? `¡Una montaña entró en erupción ${regionLabel}!`
+        : 'Un volcán entró en erupción',
+      '#f04e18',
+      cx + 0.5,
+      cy + 0.5,
+      true
+    );
   }
 
   private spawnVolcanoEruptionBurst(cx: number, cy: number): void {
@@ -1532,17 +1900,23 @@ export class WorldEngine {
     }
   }
 
-  private launchMeteor(tx: number, ty: number): void {
+  private launchMeteor(
+    tx: number,
+    ty: number,
+    isNatural = false,
+    regionLabel?: string
+  ): void {
     soundEngine.playMeteorLaunch();
 
-    const craterRadius =
-      this.activeBrushSize === 'pixel'
-        ? 4.8
-        : this.activeBrushSize === 'small'
-        ? 6.4
-        : this.activeBrushSize === 'medium'
-        ? 8.5
-        : 11.8;
+    const craterRadius = isNatural
+      ? 7.2
+      : this.activeBrushSize === 'pixel'
+      ? 4.8
+      : this.activeBrushSize === 'small'
+      ? 6.4
+      : this.activeBrushSize === 'medium'
+      ? 8.5
+      : 11.8;
 
     const fromLeft = Math.random() > 0.35;
     const offsetX = (fromLeft ? -1 : 1) * (46 + Math.random() * 20);
@@ -1556,8 +1930,10 @@ export class WorldEngine {
       x: tx + 0.5 + offsetX,
       y: ty + 0.5 + offsetY,
       elapsed: 0,
-      duration: 0.56,
+      duration: isNatural ? 0.72 : 0.56,
       craterRadius,
+      isNatural,
+      regionLabel,
     });
   }
 
@@ -1723,7 +2099,15 @@ export class WorldEngine {
     this.civSim.markIslandsDirty();
     this.civSim.recomputeKingdomMetrics(this.world);
     this.refreshWorldStats();
-    this.emitWorldEvent('Un meteorito impactó el mundo', '#ffaa2b');
+    this.emitWorldEvent(
+      m.isNatural && m.regionLabel
+        ? `¡Un meteorito cayó ${m.regionLabel}!`
+        : 'Un meteorito impactó el mundo',
+      '#ffaa2b',
+      m.targetX,
+      m.targetY,
+      true
+    );
   }
 
   // ---- Epic Disasters: Tsar Bomb, Tornado & Earthquake ----
@@ -1959,20 +2343,26 @@ export class WorldEngine {
     this.civSim.markIslandsDirty();
     this.civSim.recomputeKingdomMetrics(this.world);
     this.refreshWorldStats();
-    this.emitWorldEvent('¡Una Bomba Zar devastó el mundo!', '#a3e635');
+    this.emitWorldEvent('¡Una Bomba Zar devastó el mundo!', '#a3e635', bomb.targetX, bomb.targetY, true);
   }
 
-  private spawnTornado(cx: number, cy: number): void {
+  private spawnTornado(
+    cx: number,
+    cy: number,
+    isNatural = false,
+    regionLabel?: string
+  ): void {
     soundEngine.playTornadoWind(true);
 
-    const radius =
-      this.activeBrushSize === 'pixel'
-        ? 2.2
-        : this.activeBrushSize === 'small'
-        ? 2.6
-        : this.activeBrushSize === 'medium'
-        ? 3.1
-        : 3.9;
+    const radius = isNatural
+      ? 2.8
+      : this.activeBrushSize === 'pixel'
+      ? 2.2
+      : this.activeBrushSize === 'small'
+      ? 2.6
+      : this.activeBrushSize === 'medium'
+      ? 3.1
+      : 3.9;
 
     // Cap simultaneous tornadoes for guaranteed 60 FPS
     if (this.tornadoes.length >= 5) {
@@ -2001,7 +2391,15 @@ export class WorldEngine {
       color: '#cbd5e1',
     });
 
-    this.emitWorldEvent('¡Un Tornado arrasa el territorio!', '#cbd5e1');
+    this.emitWorldEvent(
+      isNatural && regionLabel
+        ? `¡Un tornado se ha formado ${regionLabel}!`
+        : '¡Un Tornado arrasa el territorio!',
+      '#cbd5e1',
+      cx + 0.5,
+      cy + 0.5,
+      true
+    );
   }
 
   private updateTornadoes(dt: number): void {
@@ -2251,22 +2649,28 @@ export class WorldEngine {
     }
   }
 
-  private triggerEarthquake(cx: number, cy: number): void {
+  private triggerEarthquake(
+    cx: number,
+    cy: number,
+    isNatural = false,
+    regionLabel?: string
+  ): void {
     soundEngine.playEarthquakeRumble();
 
-    // Heavy sustained screen shake
-    this.shakeIntensity = Math.max(this.shakeIntensity, 17.5);
+    // Heavy sustained screen shake (slightly softer for distant natural quakes)
+    this.shakeIntensity = Math.max(this.shakeIntensity, isNatural ? 11.5 : 17.5);
     this.flashColor = '#fde68a';
-    this.flashAlpha = 0.22;
+    this.flashAlpha = isNatural ? 0.14 : 0.22;
 
-    const faultLength =
-      this.activeBrushSize === 'pixel'
-        ? 30
-        : this.activeBrushSize === 'small'
-        ? 42
-        : this.activeBrushSize === 'medium'
-        ? 56
-        : 76;
+    const faultLength = isNatural
+      ? 48
+      : this.activeBrushSize === 'pixel'
+      ? 30
+      : this.activeBrushSize === 'small'
+      ? 42
+      : this.activeBrushSize === 'medium'
+      ? 56
+      : 76;
 
     const mainAngle = Math.random() * Math.PI;
     const cosA = Math.cos(mainAngle);
@@ -2510,7 +2914,15 @@ export class WorldEngine {
     this.civSim.markIslandsDirty();
     this.civSim.recomputeKingdomMetrics(this.world);
     this.refreshWorldStats();
-    this.emitWorldEvent('¡Un fuerte Terremoto fracturó la tierra!', '#f59e0b');
+    this.emitWorldEvent(
+      isNatural && regionLabel
+        ? `¡Un terremoto sacudió la tierra ${regionLabel}!`
+        : '¡Un fuerte Terremoto fracturó la tierra!',
+      '#f59e0b',
+      cx + 0.5,
+      cy + 0.5,
+      true
+    );
   }
 
   // ---- Brush Painting & Continuous Elemental Tools ----
@@ -2567,11 +2979,20 @@ export class WorldEngine {
 
     if (minX > maxX || minY > maxY) return;
 
-    const { tiles, elevation, trees, lavaTemp, territory } = this.world;
+    const { tiles, elevation, trees, lavaTemp, territory, greyGoo } = this.world;
     const rSq = radius * radius;
     const tool = this.activeTool;
     let changed = false;
     let steamSpawned = 0;
+
+    if (tool === 'madness') {
+      this.applyMadnessPowderAt(cx + 0.5, cy + 0.5, Math.max(2.6, radius));
+      return;
+    }
+    if (tool === 'blessing_shield') {
+      this.applyBlessingShieldAt(cx + 0.5, cy + 0.5, Math.max(2.8, radius));
+      return;
+    }
 
     if (tool === 'rain') {
       this.spawnRainDrops(cx + 0.5, cy + 0.5, radius);
@@ -2724,6 +3145,28 @@ export class WorldEngine {
           }
 
           case 'rain': {
+            if (greyGoo && greyGoo[idx] > 0) {
+              greyGoo[idx] = 0;
+              this.activeGreyGooCount = Math.max(0, this.activeGreyGooCount - 1);
+              if (steamSpawned < 14) {
+                this.spawnSteamBurst(x + 0.5, y + 0.5, 2);
+                this.pushParticle({
+                  kind: 'spark',
+                  x: x + 0.5,
+                  y: y + 0.5,
+                  vx: (Math.random() - 0.5) * 7,
+                  vy: -3 - Math.random() * 5,
+                  gravity: 10,
+                  life: 0,
+                  maxLife: 0.25,
+                  color: '#7dd3fc',
+                  size: 0.9,
+                });
+                steamSpawned++;
+              }
+              soundEngine.playSteamHiss();
+              changed = true;
+            }
             if (this.extinguishTile(idx)) {
               if (steamSpawned < 14) {
                 this.spawnSteamBurst(x + 0.5, y + 0.5, 2);
@@ -2772,6 +3215,132 @@ export class WorldEngine {
                 trees[idx] = 1 + Math.floor(Math.random() * 3);
                 changed = true;
               }
+            } else if (prevTile === TileType.ENCHANTED && trees[idx] === 0) {
+              if (Math.random() < (radius === 0 ? 0.45 : 0.06)) {
+                trees[idx] = 1 + Math.floor(Math.random() * 3);
+                changed = true;
+              }
+            } else if (prevTile === TileType.SWAMP && trees[idx] === 0) {
+              if (Math.random() < (radius === 0 ? 0.45 : 0.05)) {
+                trees[idx] = 1 + Math.floor(Math.random() * 2);
+                changed = true;
+              }
+            }
+            break;
+          }
+
+          case 'biome_enchanted': {
+            if (
+              prevTile === TileType.DEEP_WATER ||
+              prevTile === TileType.SHALLOW_WATER ||
+              prevTile === TileType.LAVA
+            ) {
+              break;
+            }
+            this.extinguishTile(idx);
+            if (prevTile !== TileType.ENCHANTED) {
+              tiles[idx] = TileType.ENCHANTED;
+              if (elevation[idx] < 126) elevation[idx] = 138;
+              trees[idx] = Math.random() < 0.34 ? 1 + Math.floor(Math.random() * 3) : 0;
+              changed = true;
+            } else if (trees[idx] === 0 && Math.random() < (radius === 0 ? 0.5 : 0.08)) {
+              trees[idx] = 1 + Math.floor(Math.random() * 3);
+              changed = true;
+            }
+            break;
+          }
+
+          case 'biome_corrupt': {
+            if (
+              prevTile === TileType.DEEP_WATER ||
+              prevTile === TileType.SHALLOW_WATER ||
+              prevTile === TileType.LAVA
+            ) {
+              break;
+            }
+            this.extinguishTile(idx);
+            if (territory[idx] > 0) {
+              territory[idx] = 0;
+              this.territoryDirty = true;
+            }
+            if (prevTile !== TileType.CORRUPT) {
+              tiles[idx] = TileType.CORRUPT;
+              if (elevation[idx] < 126) elevation[idx] = 136;
+              trees[idx] = Math.random() < 0.22 ? 1 + Math.floor(Math.random() * 2) : 0;
+              changed = true;
+            }
+            break;
+          }
+
+          case 'biome_infernal': {
+            if (
+              prevTile === TileType.DEEP_WATER ||
+              prevTile === TileType.SHALLOW_WATER ||
+              prevTile === TileType.LAVA
+            ) {
+              break;
+            }
+            this.extinguishTile(idx);
+            if (territory[idx] > 0) {
+              territory[idx] = 0;
+              this.territoryDirty = true;
+            }
+            if (prevTile !== TileType.INFERNAL) {
+              tiles[idx] = TileType.INFERNAL;
+              if (elevation[idx] < 126) elevation[idx] = 140;
+              trees[idx] = Math.random() < 0.18 ? 1 + Math.floor(Math.random() * 2) : 0;
+              changed = true;
+            }
+            break;
+          }
+
+          case 'biome_desert': {
+            if (
+              prevTile === TileType.DEEP_WATER ||
+              prevTile === TileType.SHALLOW_WATER ||
+              prevTile === TileType.LAVA
+            ) {
+              break;
+            }
+            this.extinguishTile(idx);
+            // Check if adjacent to shallow water so oasis palms naturally grow around water!
+            const nearShallowWater =
+              (y > 0 && tiles[idx - w] === TileType.SHALLOW_WATER) ||
+              (y < h - 1 && tiles[idx + w] === TileType.SHALLOW_WATER) ||
+              (x > 0 && tiles[idx - 1] === TileType.SHALLOW_WATER) ||
+              (x < w - 1 && tiles[idx + 1] === TileType.SHALLOW_WATER);
+            if (prevTile !== TileType.DESERT) {
+              tiles[idx] = TileType.DESERT;
+              if (elevation[idx] < 118) elevation[idx] = 128;
+              if (nearShallowWater && Math.random() < 0.55) {
+                trees[idx] = 3; // Oasis palm
+              } else if (Math.random() < 0.085) {
+                trees[idx] = 1 + Math.floor(Math.random() * 2); // Desert cactus
+              } else {
+                trees[idx] = 0;
+              }
+              changed = true;
+            } else if (nearShallowWater && trees[idx] !== 3 && Math.random() < 0.25) {
+              trees[idx] = 3;
+              changed = true;
+            }
+            break;
+          }
+
+          case 'biome_swamp': {
+            if (
+              prevTile === TileType.DEEP_WATER ||
+              prevTile === TileType.SHALLOW_WATER ||
+              prevTile === TileType.LAVA
+            ) {
+              break;
+            }
+            this.extinguishTile(idx);
+            if (prevTile !== TileType.SWAMP) {
+              tiles[idx] = TileType.SWAMP;
+              if (elevation[idx] < 122) elevation[idx] = 130;
+              trees[idx] = Math.random() < 0.24 ? 1 + Math.floor(Math.random() * 2) : 0;
+              changed = true;
             }
             break;
           }
@@ -2837,6 +3406,20 @@ export class WorldEngine {
             }
             break;
           }
+
+          case 'grey_goo': {
+            if (
+              prevTile >= TileType.SAND &&
+              prevTile !== TileType.LAVA &&
+              greyGoo &&
+              greyGoo[idx] === 0
+            ) {
+              greyGoo[idx] = 2;
+              this.activeGreyGooCount++;
+              changed = true;
+            }
+            break;
+          }
         }
       }
     }
@@ -2860,7 +3443,10 @@ export class WorldEngine {
       ) {
         this.civSim.markIslandsDirty();
       }
-      if (tool !== 'rain') {
+      if (tool === 'grey_goo') {
+        soundEngine.playGreyGooPulse();
+        this.spawnBrushParticles(cx + 0.5, cy + 0.5, radius, tool);
+      } else if (tool !== 'rain') {
         soundEngine.playBrushStroke(tool);
         this.spawnBrushParticles(cx + 0.5, cy + 0.5, radius, tool);
       }
@@ -2982,8 +3568,38 @@ export class WorldEngine {
     let steamBudget = 12;
     let playedSteam = false;
 
-    for (let i = 0; i < this.world.volcanoes.length; i++) {
+    for (let i = this.world.volcanoes.length - 1; i >= 0; i--) {
       const v = this.world.volcanoes[i];
+      if (v.remainingLife !== undefined) {
+        v.remainingLife -= 0.24;
+        if (v.remainingLife <= 0) {
+          // Temporary natural volcano cools back into stone mountain with white steam!
+          for (let dy = -2; dy <= 2; dy++) {
+            for (let dx = -2; dx <= 2; dx++) {
+              const vx = v.x + dx;
+              const vy = v.y + dy;
+              if (vx < 1 || vx >= w - 1 || vy < 1 || vy >= h - 1) continue;
+              const cIdx = vy * w + vx;
+              if (tiles[cIdx] === TileType.LAVA) {
+                tiles[cIdx] = TileType.MOUNTAIN;
+                elevation[cIdx] = 205;
+                lavaTemp[cIdx] = 0;
+                dirtyMinX = Math.min(dirtyMinX, vx);
+                dirtyMaxX = Math.max(dirtyMaxX, vx);
+                dirtyMinY = Math.min(dirtyMinY, vy);
+                dirtyMaxY = Math.max(dirtyMaxY, vy);
+              }
+            }
+          }
+          this.spawnSteamBurst(v.x + 0.5, v.y + 0.5, 8);
+          if (this.isNearCamera(v.x, v.y, 90)) {
+            soundEngine.playSteamHiss();
+          }
+          this.world.volcanoes.splice(i, 1);
+          continue;
+        }
+      }
+
       v.cooldown -= 0.22;
       if (v.cooldown <= 0) {
         v.cooldown = 1.6 + Math.random() * 1.4;
@@ -3319,24 +3935,63 @@ export class WorldEngine {
       this.camera.x = w * 0.5 + Math.sin(this.titlePanTime * 0.16) * (w * 0.13);
       this.camera.y = h * 0.5 + Math.cos(this.titlePanTime * 0.11) * (h * 0.1);
     } else {
-      let moveX = 0;
-      let moveY = 0;
-      if (this.heldKeys.has('KeyW') || this.heldKeys.has('ArrowUp')) moveY -= 1;
-      if (this.heldKeys.has('KeyS') || this.heldKeys.has('ArrowDown')) moveY += 1;
-      if (this.heldKeys.has('KeyA') || this.heldKeys.has('ArrowLeft')) moveX -= 1;
-      if (this.heldKeys.has('KeyD') || this.heldKeys.has('ArrowRight')) moveX += 1;
+      if (this.crabzilla) {
+        this.updateCrabzilla(dt);
+      } else {
+        let moveX = 0;
+        let moveY = 0;
+        if (this.heldKeys.has('KeyW') || this.heldKeys.has('ArrowUp')) moveY -= 1;
+        if (this.heldKeys.has('KeyS') || this.heldKeys.has('ArrowDown')) moveY += 1;
+        if (this.heldKeys.has('KeyA') || this.heldKeys.has('ArrowLeft')) moveX -= 1;
+        if (this.heldKeys.has('KeyD') || this.heldKeys.has('ArrowRight')) moveX += 1;
 
-      if (moveX !== 0 || moveY !== 0) {
-        const len = Math.hypot(moveX, moveY);
-        const speedTilesPerSec = Math.max(18, 420 / this.camera.zoom);
-        this.camera.x += (moveX / len) * speedTilesPerSec * dt;
-        this.camera.y += (moveY / len) * speedTilesPerSec * dt;
-        this.clampCamera();
+        if (moveX !== 0 || moveY !== 0) {
+          this.cameraFocusTarget = null;
+          const len = Math.hypot(moveX, moveY);
+          const speedTilesPerSec = Math.max(18, 420 / this.camera.zoom);
+          this.camera.x += (moveX / len) * speedTilesPerSec * dt;
+          this.camera.y += (moveY / len) * speedTilesPerSec * dt;
+          this.clampCamera();
+        } else if (this.cameraFocusTarget) {
+          const dx = this.cameraFocusTarget.x - this.camera.x;
+          const dy = this.cameraFocusTarget.y - this.camera.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist < 0.25) {
+            this.camera.x = this.cameraFocusTarget.x;
+            this.camera.y = this.cameraFocusTarget.y;
+            this.cameraFocusTarget = null;
+          } else {
+            const blend = 1 - Math.exp(-9.5 * dt);
+            this.camera.x += dx * blend;
+            this.camera.y += dy * blend;
+          }
+          this.clampCamera();
+        }
+      }
+
+      if (this.coinFlashTimer > 0) {
+        this.coinFlashTimer = Math.max(0, this.coinFlashTimer - dt);
+      }
+
+      if (this.magnetActive && this.isPainting && this.activeTool === 'divine_magnet') {
+        this.updateDivineMagnet(dt);
+      }
+
+      if (this.eventPing) {
+        this.eventPing.life += dt;
+        if (this.eventPing.life >= this.eventPing.maxLife) {
+          this.eventPing = null;
+        }
       }
 
       if (
+        !this.crabzilla &&
         this.isPainting &&
-        (this.activeTool === 'rain' || this.activeTool === 'fire') &&
+        (this.activeTool === 'rain' ||
+          this.activeTool === 'fire' ||
+          this.activeTool === 'madness' ||
+          this.activeTool === 'blessing_shield' ||
+          this.activeTool === 'grey_goo') &&
         this.hoverTileX >= 0 &&
         this.hoverTileX < this.world.width &&
         this.hoverTileY >= 0 &&
@@ -3351,15 +4006,29 @@ export class WorldEngine {
         this.rainHoldAccum = 0;
       }
 
-      // Update civilizations & creatures/monsters
-      this.civSim.update(this.world, dt, this.simSpeed, this.yearFloat, this.civCallbacks);
+      // Update civilizations & creatures/monsters (respects autoWars & rebellions World Laws)
+      this.civSim.update(
+        this.world,
+        dt,
+        this.simSpeed,
+        this.yearFloat,
+        this.civCallbacks,
+        this.worldLaws.autoWars,
+        this.worldLaws.rebellions
+      );
       this.creatureSim.update(this.world, dt, this.simSpeed, this.creatureCallbacks);
+      if (this.crashingUfos.length > 0) {
+        this.updateCrashingUfos(dt);
+      }
 
       if (this.simSpeed > 0) {
         const waterRate = this.simSpeed === 1 ? 1 : this.simSpeed === 2 ? 1.45 : 2.15;
         this.waterTime += dt * waterRate;
-        this.updateClouds(dt * waterRate);
+        this.updateClouds(dt * waterRate, true);
         this.yearFloat += dt * 0.42 * this.simSpeed;
+
+        // Automatic Natural Disasters & Wild Threats scheduler
+        this.updateNaturalDisasters();
 
         const simScale = this.simSpeed === 1 ? 1 : this.simSpeed === 2 ? 1.8 : 3.2;
 
@@ -3380,6 +4049,17 @@ export class WorldEngine {
           this.lavaTickAccum = 0;
           this.stepLavaSimulation();
         }
+
+        if (this.activeGreyGooCount > 0) {
+          this.greyGooTickAccum += dt * simScale;
+          if (this.greyGooTickAccum >= 0.17) {
+            this.greyGooTickAccum = 0;
+            this.stepGreyGooSimulation();
+          }
+        }
+
+        // Special biomes live simulation (Corrupt skeleton revivals, Infernal Demons, Enchanted spores)
+        this.updateSpecialBiomes(dt, simScale);
       }
     }
 
@@ -3496,31 +4176,17 @@ export class WorldEngine {
       this.updateArrows(dt * (this.simSpeed === 1 ? 1 : this.simSpeed === 2 ? 1.8 : 2.8));
     }
 
+    this.minimapAccum += dt;
     this.hudEmitAccum += dt;
-    if (this.hudEmitAccum >= 0.1) {
+    if (this.hudEmitAccum >= 0.5) {
       this.hudEmitAccum = 0;
-      this.emitHudSnapshot();
+      this.emitHudSnapshot(false);
     }
   }
 
-  private emitHudSnapshot(): void {
+  private emitHudSnapshot(force = false): void {
     const w = this.world.width;
     const h = this.world.height;
-    let hoverTile: TileType | null = null;
-    let hoverKingdomName: string | null = null;
-    if (
-      this.hoverTileX >= 0 &&
-      this.hoverTileX < w &&
-      this.hoverTileY >= 0 &&
-      this.hoverTileY < h
-    ) {
-      const idx = this.hoverTileY * w + this.hoverTileX;
-      hoverTile = this.world.tiles[idx] as TileType;
-      const tid = this.world.territory[idx];
-      if (tid > 0) {
-        hoverKingdomName = this.civSim.getKingdom(this.world, tid)?.name ?? null;
-      }
-    }
 
     const inspection = this.civSim.refreshInspection(
       this.world,
@@ -3536,23 +4202,42 @@ export class WorldEngine {
       embarkedPop += this.world.boats[i].passengers.length;
     }
 
+    const year = Math.floor(this.yearFloat);
+    const totalPopulation = this.world.entities.length + embarkedPop;
+    const kingdomCount = this.world.kingdoms.length;
+    const hasNewEvents = this.pendingEvents.length > 0;
+    const crabzillaActive = Boolean(this.crabzilla);
+    const inspKey = inspection
+      ? `${inspection.kind}:${inspection.id}:${inspection.hp}:${inspection.population}:${inspection.wood}:${inspection.enemyNames.length}:${inspection.kills ?? 0}:${inspection.isKing ? 1 : 0}:${inspection.traits?.length ?? 0}:${inspection.loyalty ?? 100}:${inspection.allianceName ?? ''}:${inspection.kingId ?? 0}`
+      : 'none';
+    const nextKey = `${year}|${totalPopulation}|${kingdomCount}|${w}x${h}|${crabzillaActive ? 1 : 0}|${inspKey}`;
+
+    if (!force && !hasNewEvents && nextKey === this.lastHudKey) {
+      return;
+    }
+    this.lastHudKey = nextKey;
+
+    const newEvents = hasNewEvents ? this.pendingEvents.splice(0, this.pendingEvents.length) : undefined;
+
     this.onHudUpdate({
       fps: this.currentFps,
-      year: Math.floor(this.yearFloat),
+      year,
       zoomPercent: Math.round((this.camera.zoom / 6) * 100),
-      hoverX: this.hoverTileX,
-      hoverY: this.hoverTileY,
-      hoverTile,
-      hoverKingdomName,
+      hoverX: -1,
+      hoverY: -1,
+      hoverTile: null,
+      hoverKingdomName: null,
       landPercent: this.landPercent,
       treeCount: this.treeCount,
       fireCount: this.activeFireCount,
-      totalPopulation: this.world.entities.length + embarkedPop,
-      kingdomCount: this.world.kingdoms.length,
+      totalPopulation,
+      kingdomCount,
       worldWidth: w,
       worldHeight: h,
       worldSizeId: this.world.sizeId,
       inspection,
+      newEvents,
+      crabzillaActive,
     });
   }
 
@@ -3664,9 +4349,15 @@ export class WorldEngine {
       this.drawGroundCreatures(ctx, originX, originY);
     }
 
-    // 4b. Flying Dragons (soaring above trees, houses, and mountains with ground shadow + fire breath)
+    // 4b. Flying Dragons & Alien UFOs (soaring above trees, houses, and mountains) + Controllable Crabzilla
+    if (this.crabzilla) {
+      this.drawCrabzilla(ctx, originX, originY);
+    }
     if (this.world.creatures.length > 0) {
       this.drawFlyingDragons(ctx, originX, originY);
+    }
+    if (this.world.creatures.length > 0 || this.crashingUfos.length > 0) {
+      this.drawFlyingUfos(ctx, originX, originY);
     }
 
     // 4b2. Ranged Pixel Arrows (Elf Archers & Human Watchtowers)
@@ -3692,7 +4383,7 @@ export class WorldEngine {
       this.drawKingdomLabels(ctx, originX, originY);
     }
 
-    // 6. Shockwaves
+    // 6. Shockwaves & Event Focus Ping
     if (this.shockwaves.length > 0) {
       for (let i = 0; i < this.shockwaves.length; i++) {
         const sw = this.shockwaves[i];
@@ -3710,6 +4401,32 @@ export class WorldEngine {
         ctx.stroke();
         ctx.restore();
       }
+    }
+
+    if (this.eventPing) {
+      const ep = this.eventPing;
+      const t = ep.life / ep.maxLife;
+      const pulse = (t * 2.2) % 1;
+      const fade = Math.max(0, 1 - t);
+      const sx = Math.round(originX + ep.x * this.camera.zoom);
+      const sy = Math.round(originY + ep.y * this.camera.zoom);
+      const r = Math.max(10, Math.round((2 + pulse * 8.5) * this.camera.zoom));
+
+      ctx.save();
+      ctx.globalAlpha = fade * (1 - pulse * 0.65);
+      ctx.strokeStyle = '#090d14';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(sx - r, sy - r, r * 2, r * 2);
+      ctx.strokeStyle = ep.color;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(sx - r, sy - r, r * 2, r * 2);
+
+      // Center crisp crosshair
+      ctx.globalAlpha = fade;
+      ctx.fillStyle = ep.color;
+      ctx.fillRect(sx - 6, sy - 1, 12, 2);
+      ctx.fillRect(sx - 1, sy - 6, 2, 12);
+      ctx.restore();
     }
 
     // 7. Pooled Pixel Particles
@@ -3826,12 +4543,38 @@ export class WorldEngine {
       }
     }
 
-    // 10. Screen Impact Flash
+    // 10. Screen Impact Flash & Infinity Coin Overlay
     if (this.flashAlpha > 0.01) {
       ctx.save();
       ctx.globalAlpha = this.flashAlpha;
       ctx.fillStyle = this.flashColor;
       ctx.fillRect(0, 0, this.viewW, this.viewH);
+      ctx.restore();
+    }
+
+    if (this.coinFlashTimer > 0) {
+      this.drawInfinityCoinOverlay(ctx);
+    }
+
+    // 10b. Active Divine Magnet Vortex Ring
+    if (this.magnetActive && this.isPainting && this.activeTool === 'divine_magnet') {
+      const mx = Math.round(originX + this.hoverWorldX * this.camera.zoom);
+      const my = Math.round(originY + this.hoverWorldY * this.camera.zoom);
+      const mr = Math.max(5.5, this.getBrushRadius() * 1.15) * this.camera.zoom;
+      const pulse = 0.88 + Math.sin(this.fxTime * 10) * 0.12;
+      ctx.save();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2;
+      ctx.globalAlpha = 0.85;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.arc(mx, my, mr * pulse, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+      ctx.beginPath();
+      ctx.arc(mx, my, mr * 0.65, 0, Math.PI * 2);
+      ctx.fill();
       ctx.restore();
     }
 
@@ -3851,8 +4594,9 @@ export class WorldEngine {
 
     ctx.restore();
 
-    // 12. Interactive Minimap (fast GPU composite of offscreen terrain + kingdoms + camera box)
-    if (this.phase === 'PLAYING') {
+    // 12. Interactive Minimap (throttled ~15 FPS when visible, 0 cost when hidden)
+    if (this.phase === 'PLAYING' && this.minimapCanvas && this.minimapAccum >= 0.066) {
+      this.minimapAccum = 0;
       this.drawMinimap();
     }
   }
@@ -3878,19 +4622,29 @@ export class WorldEngine {
       mCtx.drawImage(this.borderCanvas, 0, 0, w, h, 0, 0, cw, ch);
     }
 
-    // Highlight active bosses/disasters (dragons & tornadoes) as crisp pulsing pips
+    // Highlight active bosses/disasters (dragons, UFOs, Crabzilla, tornadoes) as crisp pulsing pips
     const sx = cw / w;
     const sy = ch / h;
     for (let i = 0; i < this.world.creatures.length; i++) {
       const cr = this.world.creatures[i];
-      if (cr.kind === 'dragon') {
+      if (cr.kind === 'dragon' || cr.kind === 'ufo') {
         const px = Math.round(cr.x * sx);
         const py = Math.round(cr.y * sy);
         mCtx.fillStyle = '#090d14';
         mCtx.fillRect(px - 2, py - 2, 5, 5);
-        mCtx.fillStyle = '#ff7b1c';
+        mCtx.fillStyle = cr.kind === 'ufo' ? '#4ade80' : '#ff7b1c';
         mCtx.fillRect(px - 1, py - 1, 3, 3);
       }
+    }
+    if (this.crabzilla) {
+      const px = Math.round(this.crabzilla.x * sx);
+      const py = Math.round(this.crabzilla.y * sy);
+      mCtx.fillStyle = '#090d14';
+      mCtx.fillRect(px - 3, py - 3, 7, 7);
+      mCtx.fillStyle = '#ef4444';
+      mCtx.fillRect(px - 2, py - 2, 5, 5);
+      mCtx.fillStyle = '#fde047';
+      mCtx.fillRect(px - 1, py - 1, 3, 3);
     }
     for (let i = 0; i < this.tornadoes.length; i++) {
       const t = this.tornadoes[i];
@@ -4105,13 +4859,16 @@ export class WorldEngine {
           if (uIdx !== -1) {
             const target = this.world.entities[uIdx];
             const armorScale = 1 - (target.armor ?? 0);
-            target.hp -= a.damage * armorScale;
+            const shieldScale = target.shieldTimer && target.shieldTimer > 0 ? 0.5 : 1.0;
+            target.hp -= a.damage * armorScale * shieldScale;
             target.hitFlash = 1;
             const len = Math.hypot(a.vx, a.vy) || 1;
             target.vx += (a.vx / len) * 2.4;
             target.vy += (a.vy / len) * 2.4;
             this.civCallbacks.onCombatSparks(target.x, target.y, a.color, '#ffffff');
             if (target.hp <= 0) {
+              this.civSim.recordKillByEntityId(this.world, a.attackerEntityId, this.civCallbacks);
+              this.handleUnitDiedAt(target.x, target.y);
               this.world.entities.splice(uIdx, 1);
             }
           }
@@ -4123,13 +4880,16 @@ export class WorldEngine {
             cr.hitFlash = 1;
             this.civCallbacks.onCombatSparks(
               cr.x,
-              cr.kind === 'dragon' ? cr.y - 1.5 : cr.y,
+              cr.kind === 'dragon' || cr.kind === 'ufo' ? cr.y - 1.5 : cr.y,
               a.color,
               '#ffffff'
             );
             if (cr.hp <= 0) {
+              this.civSim.recordKillByEntityId(this.world, a.attackerEntityId, this.civCallbacks);
               if (cr.kind === 'dragon') {
-                this.emitWorldEvent('¡Un Dragón ha sido derrotado!', '#f8d264');
+                this.emitWorldEvent('¡Un Dragón ha sido derrotado!', '#f8d264', cr.x, cr.y);
+              } else if (cr.kind === 'ufo') {
+                this.spawnCrashingUfo(cr.x, cr.y);
               }
               this.world.creatures.splice(cIdx, 1);
             }
@@ -4663,61 +5423,95 @@ export class WorldEngine {
 
       const kColor = kingdomColors.get(u.kingdomId) ?? '#e2e8f0';
       const stepOsc = Math.sin(u.walkPhase);
-      const bob = Math.abs(stepOsc) > 0.55 ? -Math.max(1, Math.round(px * 0.45)) : 0;
+      const isLifted = this.magnetUnitIds.has(u.id);
+      const liftPx = isLifted
+        ? Math.round(z * (1.25 + Math.sin(this.fxTime * 8 + u.id) * 0.22))
+        : 0;
+      const bob =
+        (Math.abs(stepOsc) > 0.55 && !isLifted ? -Math.max(1, Math.round(px * 0.45)) : 0) - liftPx;
 
-      // 3x4 pixel sprite anchored at bottom center (Dwarves are stockier & slightly shorter!)
+      // 3x4 pixel sprite anchored at bottom center (Dwarves stockier; Giants 1px taller!)
       const isDwarf = u.race === 'dwarf';
-      const bodyW = isDwarf ? px * 3 + Math.max(1, Math.floor(px * 0.5)) : px * 3;
+      const isGiant = Boolean(u.traits && u.traits.includes('giant'));
+      const isBlessed = Boolean(u.traits && u.traits.includes('blessed'));
+      const isKing = Boolean(u.isKing);
+      const hasShield = Boolean(u.shieldTimer && u.shieldTimer > 0);
+      const isMad = Boolean(u.madness);
+      const giantExtraH = isGiant ? px : 0;
+      const bodyW = isDwarf
+        ? px * 3 + Math.max(1, Math.floor(px * 0.5))
+        : isGiant
+        ? px * 3 + Math.max(1, Math.floor(px * 0.45))
+        : px * 3;
+      const spriteH = (isDwarf ? Math.round(px * 3.5) : px * 4) + giantExtraH;
       const left = sx - Math.floor(bodyW / 2);
-      const top = sy - (isDwarf ? Math.round(px * 3.5) : px * 4) + bob;
+      const top = sy - spriteH + bob;
 
       // Inspected highlight ring
       if (this.inspectedTarget?.kind === 'unit' && this.inspectedTarget.id === u.id) {
         ctx.strokeStyle = '#f8d264';
         ctx.lineWidth = 1.5;
-        ctx.strokeRect(left - 2, top - 2, bodyW + 4, px * 4 + 4);
+        ctx.strokeRect(left - 2, top - (isKing ? px + 2 : 2), bodyW + 4, spriteH + (isKing ? px + 4 : 4));
       }
 
-      // Ground shadow
-      ctx.fillStyle = 'rgba(6, 10, 16, 0.45)';
+      // Ground shadow (stays on the ground even when lifted by Divine Magnet!)
+      ctx.fillStyle = isLifted ? 'rgba(56, 189, 248, 0.35)' : 'rgba(6, 10, 16, 0.45)';
       ctx.fillRect(left, sy - Math.max(1, Math.floor(px * 0.4)), bodyW, Math.max(1, Math.floor(px * 0.7)));
 
       if (u.hitFlash > 0.2) {
         // White combat hit flash
         ctx.fillStyle = '#ffffff';
-        ctx.fillRect(left, top, bodyW, px * 4);
+        ctx.fillRect(left, top, bodyW, spriteH);
         continue;
       }
 
       // Row 0: Head
       const skinColor =
         u.race === 'orc' ? '#7cb342' : u.race === 'elf' ? '#fde4c8' : '#f2c59b';
+      const headX = left + Math.floor((bodyW - px) / 2);
       ctx.fillStyle = skinColor;
-      ctx.fillRect(left + px, top, px, px);
+      ctx.fillRect(headX, top, px, px);
 
       // Race & Role Headgear / Hair
       if (isDwarf) {
-        // Bronze/iron helmet crest for all Dwarves (horned steel for soldiers)
         ctx.fillStyle = u.role === 'soldier' ? '#cbd5e1' : '#94a3b8';
         ctx.fillRect(left + Math.floor(px * 0.7), top - Math.max(1, Math.floor(px * 0.45)), Math.round(px * 1.6), Math.max(1, Math.floor(px * 0.6)));
         if (u.role === 'soldier') {
           ctx.fillStyle = '#f59e0b';
-          ctx.fillRect(left + px, top - Math.max(1, Math.floor(px * 0.55)), px, Math.max(1, Math.floor(px * 0.4)));
+          ctx.fillRect(headX, top - Math.max(1, Math.floor(px * 0.55)), px, Math.max(1, Math.floor(px * 0.4)));
         }
       } else if (u.role === 'soldier') {
         ctx.fillStyle = u.race === 'elf' ? '#34d399' : '#dce6f2';
-        ctx.fillRect(left + px, top - Math.max(1, Math.floor(px * 0.4)), px, Math.max(1, Math.floor(px * 0.55)));
+        ctx.fillRect(headX, top - Math.max(1, Math.floor(px * 0.4)), px, Math.max(1, Math.floor(px * 0.55)));
       } else if (u.race === 'elf') {
         ctx.fillStyle = '#f7d86c';
-        ctx.fillRect(left + px, top, px, Math.max(1, Math.floor(px * 0.45)));
+        ctx.fillRect(headX, top, px, Math.max(1, Math.floor(px * 0.45)));
       }
 
-      // Rows 1 & 2: Torso & Tunic (in Kingdom color)
+      // Royal 2-pixel Golden Crown above the King's head!
+      if (isKing) {
+        const crownW = Math.max(2, px * 2);
+        const crownH = Math.max(2, px);
+        const crownX = sx - Math.floor(crownW / 2);
+        const crownY = top - crownH - Math.max(1, Math.floor(px * 0.35));
+        // Subtle dark base contrast line
+        ctx.fillStyle = '#090d14';
+        ctx.fillRect(crownX - 1, crownY + crownH - 1, crownW + 2, 2);
+        // 2-pixel golden crown base & twin prongs
+        ctx.fillStyle = '#f59e0b';
+        ctx.fillRect(crownX, crownY + Math.floor(crownH * 0.45), crownW, Math.max(1, Math.ceil(crownH * 0.55)));
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(crownX, crownY, Math.max(1, Math.floor(crownW * 0.4)), Math.max(1, Math.floor(crownH * 0.6)));
+        ctx.fillRect(crownX + crownW - Math.max(1, Math.floor(crownW * 0.4)), crownY, Math.max(1, Math.floor(crownW * 0.4)), Math.max(1, Math.floor(crownH * 0.6)));
+      }
+
+      // Rows 1 & 2: Torso & Tunic (in Kingdom color; Giants have +1px taller torso)
+      const torsoH = Math.round(px * (isDwarf ? 1.7 : 2)) + giantExtraH;
       ctx.fillStyle = kColor;
-      ctx.fillRect(left, top + px, bodyW, Math.round(px * (isDwarf ? 1.7 : 2)));
+      ctx.fillRect(left, top + px, bodyW, torsoH);
       // Subtle center highlight pixel on chest
-      ctx.fillStyle = 'rgba(255,255,255,0.22)';
-      ctx.fillRect(left + px, top + px, px, px);
+      ctx.fillStyle = isBlessed ? 'rgba(248,210,100,0.48)' : 'rgba(255,255,255,0.22)';
+      ctx.fillRect(headX, top + px, px, px);
 
       // Signature thick Dwarf beard cascading over chest!
       if (isDwarf) {
@@ -4729,26 +5523,23 @@ export class WorldEngine {
       if (u.role === 'soldier') {
         const wepX = u.facing > 0 ? left + bodyW : left - px;
         if (u.race === 'elf') {
-          // Curved wooden archer bow!
           ctx.fillStyle = '#d97706';
-          ctx.fillRect(wepX, top + Math.floor(px * 0.5), Math.max(1, Math.floor(px * 0.7)), Math.round(px * 2.1));
+          ctx.fillRect(wepX, top + Math.floor(px * 0.5), Math.max(1, Math.floor(px * 0.7)), Math.round(px * 2.1) + giantExtraH);
           ctx.fillStyle = '#fde047';
           ctx.fillRect(wepX + (u.facing > 0 ? -Math.floor(px * 0.3) : Math.floor(px * 0.5)), top + px, Math.max(1, Math.floor(px * 0.5)), Math.max(1, Math.floor(px * 0.6)));
         } else if (isDwarf) {
-          // Heavy bronze/iron battleaxe!
           ctx.fillStyle = '#78350f';
-          ctx.fillRect(wepX, top + px, Math.max(1, Math.floor(px * 0.6)), Math.round(px * 1.8));
+          ctx.fillRect(wepX, top + px, Math.max(1, Math.floor(px * 0.6)), Math.round(px * 1.8) + giantExtraH);
           ctx.fillStyle = '#e2e8f0';
           ctx.fillRect(wepX - Math.floor(px * 0.25), top + Math.floor(px * 0.5), Math.max(2, Math.round(px * 1.1)), Math.max(1, Math.round(px * 0.9)));
         } else {
-          // Silver sword
           ctx.fillStyle = '#e8f1fa';
-          ctx.fillRect(wepX, top + px, px, px + Math.max(1, Math.floor(px * 0.5)));
+          ctx.fillRect(wepX, top + px, px, px + Math.max(1, Math.floor(px * 0.5)) + giantExtraH);
         }
       }
 
       // Row 3: Animated walking legs (alternating pixel feet)
-      const legY = top + (isDwarf ? Math.round(px * 2.65) : px * 3);
+      const legY = top + px + torsoH;
       ctx.fillStyle = '#1b222e';
       if (stepOsc > 0.25) {
         ctx.fillRect(left, legY, px, px);
@@ -4760,18 +5551,510 @@ export class WorldEngine {
         ctx.fillRect(left, legY, px, px);
         ctx.fillRect(left + bodyW - px, legY, px, px);
       }
+
+      // Temporary Divine Shield golden protective halo
+      if (hasShield) {
+        ctx.strokeStyle = 'rgba(253, 224, 71, 0.85)';
+        ctx.lineWidth = Math.max(1, Math.floor(px * 0.45));
+        ctx.strokeRect(left - 1, top - 1, bodyW + 2, spriteH + 2);
+      }
+
+      // Madness Powder floating purple pixels above head!
+      if (isMad) {
+        const flick = Math.floor(this.fxTime * 10 + u.id) & 1;
+        const madY = top - Math.max(2, px * (isKing ? 2 : 1)) - Math.max(1, Math.floor(px * 0.6));
+        const dotS = Math.max(1, Math.round(px * 0.75));
+        ctx.fillStyle = flick === 0 ? '#e879f9' : '#a855f7';
+        ctx.fillRect(sx - dotS - 1, madY, dotS, dotS);
+        ctx.fillStyle = flick === 0 ? '#a855f7' : '#f0abfc';
+        ctx.fillRect(sx + 1, madY - (flick === 0 ? 1 : 0), dotS, dotS);
+      }
     }
   }
 
-  private updateClouds(dt: number): void {
+  private isNearCamera(tx: number, ty: number, maxDist: number): boolean {
+    return Math.hypot(tx - this.camera.x, ty - this.camera.y) <= maxDist;
+  }
+
+  private getRegionLabel(x: number, y: number): string {
+    const nx = x / Math.max(1, this.world.width);
+    const ny = y / Math.max(1, this.world.height);
+    const vert = ny < 0.34 ? 'norte' : ny > 0.66 ? 'sur' : '';
+    const horiz = nx < 0.34 ? 'oeste' : nx > 0.66 ? 'este' : '';
+    if (vert && horiz) {
+      if (vert === 'norte' && horiz === 'este') return 'en el noreste';
+      if (vert === 'norte' && horiz === 'oeste') return 'en el noroeste';
+      if (vert === 'sur' && horiz === 'este') return 'en el sureste';
+      return 'en el suroeste';
+    }
+    if (vert) return `en el ${vert}`;
+    if (horiz) return `en el ${horiz}`;
+    return 'en el centro del mundo';
+  }
+
+  private scheduleNextDisasterYear(fromYear: number, respectGrace = false): void {
+    const base = respectGrace ? Math.max(15, fromYear) : fromYear;
+    const intensity = this.worldLaws.disasterIntensity;
+    if (intensity === 'rare') {
+      this.nextDisasterYear =
+        base + (respectGrace && fromYear < 15 ? 12 + Math.random() * 14 : 38 + Math.random() * 17);
+    } else if (intensity === 'chaos') {
+      this.nextDisasterYear =
+        base + (respectGrace && fromYear < 15 ? 1.5 + Math.random() * 3.5 : 6 + Math.random() * 5);
+    } else {
+      // Normal: balanced pacing so civilizations have time to thrive & rebuild
+      this.nextDisasterYear =
+        base + (respectGrace && fromYear < 15 ? 3 + Math.random() * 8 : 18 + Math.random() * 10);
+    }
+  }
+
+  private pickNaturalDisasterSite(
+    mode: 'any_land' | 'mountain' | 'isolated_land'
+  ): { x: number; y: number } | null {
     const w = this.world.width;
     const h = this.world.height;
+    const marginX = Math.max(8, Math.floor(w * 0.06));
+    const marginY = Math.max(8, Math.floor(h * 0.06));
+    const { tiles, territory } = this.world;
+
+    let fallback: { x: number; y: number } | null = null;
+    for (let attempt = 0; attempt < 150; attempt++) {
+      const tx = marginX + Math.floor(Math.random() * Math.max(1, w - marginX * 2));
+      const ty = marginY + Math.floor(Math.random() * Math.max(1, h - marginY * 2));
+      const t = tiles[ty * w + tx] as TileType;
+      const isWater = t === TileType.DEEP_WATER || t === TileType.SHALLOW_WATER || t === TileType.LAVA;
+      if (isWater) continue;
+
+      if (!fallback) fallback = { x: tx, y: ty };
+
+      if (mode === 'mountain') {
+        if (t === TileType.MOUNTAIN || t === TileType.SNOW) {
+          return { x: tx, y: ty };
+        }
+      } else if (mode === 'isolated_land') {
+        const isHabitable =
+          t === TileType.GRASS ||
+          t === TileType.FOREST ||
+          t === TileType.SOIL ||
+          t === TileType.SAND ||
+          t === TileType.ROAD;
+        if (!isHabitable) continue;
+        // Prefer unclaimed or border zone away from kingdom capitals so outbreaks build naturally
+        if (territory[ty * w + tx] === 0) {
+          return { x: tx, y: ty };
+        }
+      } else {
+        return { x: tx, y: ty };
+      }
+    }
+    return fallback;
+  }
+
+  private updateNaturalDisasters(): void {
+    if (!this.worldLaws.autoDisasters) return;
+    // Enforce confirmed 15-year grace period on new worlds
+    if (this.yearFloat < 15) return;
+    if (this.yearFloat < this.nextDisasterYear) return;
+
+    this.scheduleNextDisasterYear(this.yearFloat, false);
+    this.triggerNaturalDisaster();
+  }
+
+  private triggerNaturalDisaster(): void {
+    type NaturalEventKind = 'meteor' | 'tornado' | 'earthquake' | 'volcano' | 'dragon' | 'zombie';
+    const pool: Array<{ kind: NaturalEventKind; weight: number }> = [
+      { kind: 'meteor', weight: 22 },
+      { kind: 'tornado', weight: 24 },
+      { kind: 'earthquake', weight: 20 },
+      { kind: 'volcano', weight: 18 },
+    ];
+
+    if (this.worldLaws.naturalMonsters) {
+      let dragonCount = 0;
+      let zombieCount = 0;
+      for (let i = 0; i < this.world.creatures.length; i++) {
+        const k = this.world.creatures[i].kind;
+        if (k === 'dragon') dragonCount++;
+        else if (k === 'zombie') zombieCount++;
+      }
+      if (dragonCount < 2) {
+        pool.push({ kind: 'dragon', weight: 14 });
+      }
+      if (zombieCount < 10) {
+        pool.push({ kind: 'zombie', weight: 14 });
+      }
+    }
+
+    let totalW = 0;
+    for (let i = 0; i < pool.length; i++) totalW += pool[i].weight;
+    let roll = Math.random() * totalW;
+    let chosen: NaturalEventKind = 'tornado';
+    for (let i = 0; i < pool.length; i++) {
+      roll -= pool[i].weight;
+      if (roll <= 0) {
+        chosen = pool[i].kind;
+        break;
+      }
+    }
+
+    if (chosen === 'meteor') {
+      const site = this.pickNaturalDisasterSite('any_land');
+      if (!site) return;
+      this.launchMeteor(site.x, site.y, true, this.getRegionLabel(site.x, site.y));
+    } else if (chosen === 'tornado') {
+      const site = this.pickNaturalDisasterSite('any_land');
+      if (!site) return;
+      this.spawnTornado(site.x, site.y, true, this.getRegionLabel(site.x, site.y));
+    } else if (chosen === 'earthquake') {
+      const site = this.pickNaturalDisasterSite('any_land');
+      if (!site) return;
+      this.triggerEarthquake(site.x, site.y, true, this.getRegionLabel(site.x, site.y));
+    } else if (chosen === 'volcano') {
+      const site = this.pickNaturalDisasterSite('mountain');
+      if (!site) return;
+      this.createVolcano(site.x, site.y, true, this.getRegionLabel(site.x, site.y));
+    } else if (chosen === 'dragon') {
+      const site = this.pickNaturalDisasterSite('mountain');
+      if (!site) return;
+      const spawned = this.creatureSim.spawnCreatureAt(
+        this.world,
+        'dragon',
+        site.x,
+        site.y,
+        1,
+        1,
+        this.creatureCallbacks,
+        true
+      );
+      if (spawned > 0) {
+        const region = this.getRegionLabel(site.x, site.y);
+        this.emitWorldEvent(
+          `¡Un Dragón errante descendió desde las montañas ${region}!`,
+          '#f97316',
+          site.x + 0.5,
+          site.y + 0.5,
+          true
+        );
+      }
+    } else if (chosen === 'zombie') {
+      const site = this.pickNaturalDisasterSite('isolated_land');
+      if (!site) return;
+      const count = 2 + Math.floor(Math.random() * 2); // 2-3 zombies
+      const spawned = this.creatureSim.spawnCreatureAt(
+        this.world,
+        'zombie',
+        site.x,
+        site.y,
+        count,
+        3.5,
+        this.creatureCallbacks,
+        true
+      );
+      if (spawned > 0) {
+        const region = this.getRegionLabel(site.x, site.y);
+        this.emitWorldEvent(
+          `¡Un brote de Zombis surgió ${region}!`,
+          '#84cc16',
+          site.x + 0.5,
+          site.y + 0.5,
+          true
+        );
+      }
+    }
+  }
+
+  /** Queues a delayed Skeleton revival whenever a living unit perishes on Corrupt ground. */
+  private handleUnitDiedAt(x: number, y: number): void {
+    const tx = Math.max(0, Math.min(this.world.width - 1, Math.floor(x)));
+    const ty = Math.max(0, Math.min(this.world.height - 1, Math.floor(y)));
+    const tile = this.world.tiles[ty * this.world.width + tx] as TileType;
+    if (tile !== TileType.CORRUPT) return;
+    if (this.corruptRevivals.length >= 24) return;
+
+    this.corruptRevivals.push({
+      x,
+      y,
+      timer: 2.3 + Math.random() * 1.1,
+    });
+
+    for (let i = 0; i < 4; i++) {
+      const a = Math.random() * Math.PI * 2;
+      this.pushParticle({
+        kind: 'paint',
+        x,
+        y,
+        vx: Math.cos(a) * (1.2 + Math.random() * 2.4),
+        vy: -1.8 - Math.random() * 2.6,
+        gravity: 3,
+        life: 0,
+        maxLife: 0.45 + Math.random() * 0.25,
+        color: i % 2 === 0 ? '#a855f7' : '#d8b4fe',
+        size: 0.85,
+      });
+    }
+  }
+
+  /**
+   * Drives special biome behaviors outside React:
+   * - Corrupt soil revives fallen units into hostile Skeletons after ~2.5s
+   * - Infernal biome occasionally spawns fire-wielding Demons (low cap, respects naturalMonsters)
+   * - Enchanted biome drifts floating golden spores; Infernal rises warm embers
+   */
+  private updateSpecialBiomes(dt: number, simScale: number): void {
+    const effDt = dt * simScale;
+
+    if (this.demonBannerCooldown > 0) {
+      this.demonBannerCooldown = Math.max(0, this.demonBannerCooldown - effDt);
+    }
+
+    // 1. Tick Corrupt biome skeleton revivals
+    for (let i = this.corruptRevivals.length - 1; i >= 0; i--) {
+      const rev = this.corruptRevivals[i];
+      rev.timer -= effDt;
+      if (rev.timer <= 0) {
+        this.corruptRevivals.splice(i, 1);
+        const sx = Math.max(2, Math.min(this.world.width - 3, Math.floor(rev.x)));
+        const sy = Math.max(2, Math.min(this.world.height - 3, Math.floor(rev.y)));
+        if (this.world.tiles[sy * this.world.width + sx] === TileType.CORRUPT) {
+          this.creatureSim.spawnCreatureAt(
+            this.world,
+            'skeleton',
+            sx,
+            sy,
+            1,
+            0,
+            this.creatureCallbacks,
+            true
+          );
+        }
+      }
+    }
+
+    // 2. Balanced Demon spawning from Infernal biome (low simultaneous cap, respects World Law)
+    this.infernalSpawnAccum += effDt;
+    if (this.infernalSpawnAccum >= 10.5) {
+      this.infernalSpawnAccum = 0;
+      if (this.worldLaws.naturalMonsters) {
+        let demonCount = 0;
+        for (let i = 0; i < this.world.creatures.length; i++) {
+          if (this.world.creatures[i].kind === 'demon') demonCount++;
+        }
+        if (demonCount < 8) {
+          const w = this.world.width;
+          const h = this.world.height;
+          const tiles = this.world.tiles;
+          for (let attempt = 0; attempt < 42; attempt++) {
+            const rx = 3 + Math.floor(Math.random() * (w - 6));
+            const ry = 3 + Math.floor(Math.random() * (h - 6));
+            if (tiles[ry * w + rx] === TileType.INFERNAL) {
+              const showBanner = this.demonBannerCooldown <= 0;
+              const spawned = this.creatureSim.spawnCreatureAt(
+                this.world,
+                'demon',
+                rx,
+                ry,
+                1,
+                0,
+                this.creatureCallbacks,
+                !showBanner
+              );
+              if (spawned > 0 && showBanner) {
+                this.demonBannerCooldown = 48;
+              }
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    // 3. Ambient floating golden spores on Enchanted tiles & warm embers on Infernal tiles (viewport-scoped)
+    this.biomeAmbientAccum += dt;
+    if (this.biomeAmbientAccum >= 0.22) {
+      this.biomeAmbientAccum = 0;
+      const w = this.world.width;
+      const h = this.world.height;
+      const halfW = this.viewW / (2 * Math.max(0.5, this.camera.zoom));
+      const halfH = this.viewH / (2 * Math.max(0.5, this.camera.zoom));
+      const minX = Math.max(1, Math.floor(this.camera.x - halfW));
+      const maxX = Math.min(w - 2, Math.ceil(this.camera.x + halfW));
+      const minY = Math.max(1, Math.floor(this.camera.y - halfH));
+      const maxY = Math.min(h - 2, Math.ceil(this.camera.y + halfH));
+      const spanX = Math.max(1, maxX - minX);
+      const spanY = Math.max(1, maxY - minY);
+      const tiles = this.world.tiles;
+
+      let emitted = 0;
+      for (let s = 0; s < 16 && emitted < 3; s++) {
+        const tx = minX + Math.floor(Math.random() * spanX);
+        const ty = minY + Math.floor(Math.random() * spanY);
+        const t = tiles[ty * w + tx] as TileType;
+        if (t === TileType.ENCHANTED) {
+          this.pushParticle({
+            kind: 'spark',
+            x: tx + Math.random(),
+            y: ty + Math.random(),
+            vx: (Math.random() - 0.5) * 1.1,
+            vy: -1.1 - Math.random() * 1.4,
+            gravity: -0.6,
+            life: 0,
+            maxLife: 0.95 + Math.random() * 0.75,
+            color: Math.random() > 0.35 ? '#fde047' : '#fef08a',
+            size: 0.75,
+          });
+          emitted++;
+        } else if (t === TileType.INFERNAL && Math.random() < 0.45) {
+          this.pushParticle({
+            kind: 'ember',
+            x: tx + Math.random(),
+            y: ty + Math.random(),
+            vx: (Math.random() - 0.5) * 1.5,
+            vy: -1.8 - Math.random() * 2.2,
+            gravity: -1.2,
+            life: 0,
+            maxLife: 0.55 + Math.random() * 0.45,
+            color: Math.random() > 0.4 ? '#f97316' : '#fde047',
+            size: 0.7,
+          });
+          emitted++;
+        }
+      }
+    }
+  }
+
+  private applyCloudRainAt(cx: number, cy: number, radius: number): void {
+    const w = this.world.width;
+    const h = this.world.height;
+    const rCeil = Math.ceil(radius);
+    const minX = Math.max(0, cx - rCeil);
+    const maxX = Math.min(w - 1, cx + rCeil);
+    const minY = Math.max(0, cy - rCeil);
+    const maxY = Math.min(h - 1, cy + rCeil);
+    if (minX > maxX || minY > maxY) return;
+
+    const { tiles, elevation, trees } = this.world;
+    let changed = false;
+    let steamSpawned = 0;
+
+    for (let y = minY; y <= maxY; y++) {
+      const row = y * w;
+      for (let x = minX; x <= maxX; x++) {
+        if ((x - cx) * (x - cx) + (y - cy) * (y - cy) > radius * radius) continue;
+        const idx = row + x;
+        const t = tiles[idx] as TileType;
+
+        if (this.world.greyGoo && this.world.greyGoo[idx] > 0) {
+          this.world.greyGoo[idx] = 0;
+          this.activeGreyGooCount = Math.max(0, this.activeGreyGooCount - 1);
+          changed = true;
+        }
+
+        if (this.extinguishTile(idx)) {
+          if (steamSpawned < 3) {
+            this.spawnSteamBurst(x + 0.5, y + 0.5, 1);
+            steamSpawned++;
+          }
+          changed = true;
+        }
+
+        if (t === TileType.WASTELAND && Math.random() < 0.08) {
+          tiles[idx] = TileType.SOIL;
+          if (elevation[idx] < 126) elevation[idx] = 136;
+          changed = true;
+        } else if (
+          (t === TileType.SAND || t === TileType.SOIL || t === TileType.ASH) &&
+          Math.random() < 0.055
+        ) {
+          tiles[idx] = TileType.GRASS;
+          if (elevation[idx] < 126) elevation[idx] = 136;
+          changed = true;
+        } else if (
+          (t === TileType.GRASS || (t === TileType.FOREST && trees[idx] === 0)) &&
+          Math.random() < 0.012
+        ) {
+          tiles[idx] = TileType.FOREST;
+          trees[idx] = 1 + Math.floor(Math.random() * 3);
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      this.renderer.bakeRegion(this.world, minX, minY, maxX, maxY);
+    }
+  }
+
+  private updateClouds(dt: number, allowWeatherEffects = false): void {
+    const w = this.world.width;
+    const h = this.world.height;
+    const weatherOn = allowWeatherEffects && this.worldLaws.dynamicWeather;
+
     for (let i = 0; i < this.clouds.length; i++) {
       const c = this.clouds[i];
       c.x += c.speed * dt;
+      if (c.flashTimer > 0) c.flashTimer = Math.max(0, c.flashTimer - dt);
+
       if (c.x > w + 26) {
         c.x = -26;
         c.y = 6 + Math.random() * Math.max(16, h - 18);
+        c.kind = this.pickCloudKind();
+        c.speed = (c.kind === 'storm' ? 1.65 : 1.1) + Math.random() * 1.35;
+        c.lightningTimer = 3.5 + Math.random() * 5.5;
+        c.flashTimer = 0;
+        continue;
+      }
+
+      if (!weatherOn || c.kind === 'fair') continue;
+
+      const basePuff = c.puffs[0];
+      const centerX = Math.floor(c.x + basePuff.dx + basePuff.w * 0.5);
+      const centerY = Math.floor(c.y + basePuff.dy + basePuff.h + 2.5);
+      if (centerX < 2 || centerX >= w - 2 || centerY < 2 || centerY >= h - 2) continue;
+
+      // Animated pixel raindrops falling beneath rain/storm clouds
+      if (this.particles.length < MAX_PARTICLES - 25 && Math.random() < (c.kind === 'storm' ? 0.55 : 0.34)) {
+        const rx = c.x + basePuff.dx + Math.random() * basePuff.w;
+        const ry = c.y + basePuff.dy + basePuff.h * 0.7;
+        this.pushParticle({
+          kind: 'rain',
+          x: rx,
+          y: ry,
+          vx: -1.8,
+          vy: c.kind === 'storm' ? 24 : 18,
+          gravity: 16,
+          life: 0,
+          maxLife: 0.32 + Math.random() * 0.14,
+          color: c.kind === 'storm' ? '#7dd3fc' : '#bae6fd',
+          size: 0.9,
+        });
+      }
+
+      // Periodically water terrain under the cloud
+      c.rainAccum += dt;
+      const rainInterval = c.kind === 'storm' ? 0.28 : 0.42;
+      if (c.rainAccum >= rainInterval) {
+        c.rainAccum = 0;
+        const dropX = Math.max(1, Math.min(w - 2, Math.floor(c.x + basePuff.dx + Math.random() * basePuff.w)));
+        const dropY = Math.max(1, Math.min(h - 2, centerY + Math.floor((Math.random() - 0.5) * 4)));
+        this.applyCloudRainAt(dropX, dropY, c.kind === 'storm' ? 3.2 : 2.6);
+      }
+
+      // Storm clouds occasionally discharge natural lightning onto land below!
+      if (c.kind === 'storm') {
+        c.lightningTimer -= dt;
+        if (c.lightningTimer <= 0) {
+          c.lightningTimer = 4.5 + Math.random() * 6.0;
+          const strikeX = Math.max(
+            2,
+            Math.min(w - 3, Math.floor(c.x + basePuff.dx + (0.2 + Math.random() * 0.6) * basePuff.w))
+          );
+          const strikeY = Math.max(2, Math.min(h - 3, centerY + Math.floor(Math.random() * 4)));
+          const tile = this.world.tiles[strikeY * w + strikeX] as TileType;
+          if (tile !== TileType.DEEP_WATER && tile !== TileType.SHALLOW_WATER) {
+            c.flashTimer = 0.24;
+            this.strikeLightning(strikeX, strikeY, true);
+          }
+        }
       }
     }
   }
@@ -4789,8 +6072,15 @@ export class WorldEngine {
 
     for (let i = 0; i < this.clouds.length; i++) {
       const c = this.clouds[i];
+      const isStorm = c.kind === 'storm';
+      const isRain = c.kind === 'rain';
+
       // Subtle cast shadow offset down-right
-      ctx.fillStyle = 'rgba(8, 16, 28, 0.14)';
+      ctx.fillStyle = isStorm
+        ? 'rgba(6, 10, 18, 0.30)'
+        : isRain
+        ? 'rgba(8, 16, 28, 0.22)'
+        : 'rgba(8, 16, 28, 0.14)';
       for (let j = 0; j < c.puffs.length; j++) {
         const p = c.puffs[j];
         const sx = Math.round(originX + (c.x + p.dx + 2.5) * z);
@@ -4798,8 +6088,16 @@ export class WorldEngine {
         ctx.fillRect(sx, sy, Math.round(p.w * z), Math.round(p.h * z));
       }
 
-      // Soft semi-transparent crisp white pixel cloud
-      ctx.fillStyle = 'rgba(244, 250, 255, 0.36)';
+      // Main cloud body by weather type
+      if (isStorm) {
+        ctx.fillStyle =
+          c.flashTimer > 0 ? 'rgba(186, 230, 253, 0.78)' : 'rgba(54, 66, 86, 0.74)';
+      } else if (isRain) {
+        ctx.fillStyle = 'rgba(132, 150, 174, 0.58)';
+      } else {
+        ctx.fillStyle = 'rgba(244, 250, 255, 0.36)';
+      }
+
       for (let j = 0; j < c.puffs.length; j++) {
         const p = c.puffs[j];
         const sx = Math.round(originX + (c.x + p.dx) * z);
@@ -4807,8 +6105,26 @@ export class WorldEngine {
         ctx.fillRect(sx, sy, Math.round(p.w * z), Math.round(p.h * z));
       }
 
-      // Bright top highlight strip
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+      // Dark bottom underbelly for rain & storm clouds
+      if (isRain || isStorm) {
+        const basePuff = c.puffs[0];
+        ctx.fillStyle = isStorm ? 'rgba(24, 32, 46, 0.56)' : 'rgba(71, 85, 105, 0.42)';
+        ctx.fillRect(
+          Math.round(originX + (c.x + basePuff.dx + 1) * z),
+          Math.round(originY + (c.y + basePuff.dy + basePuff.h - 1) * z),
+          Math.round((basePuff.w - 2) * z),
+          Math.max(1, Math.round(z))
+        );
+      }
+
+      // Top highlight strip
+      ctx.fillStyle = isStorm
+        ? c.flashTimer > 0
+          ? 'rgba(240, 249, 255, 0.85)'
+          : 'rgba(118, 136, 162, 0.35)'
+        : isRain
+        ? 'rgba(203, 213, 225, 0.35)'
+        : 'rgba(255, 255, 255, 0.28)';
       const topPuff = c.puffs[1] ?? c.puffs[0];
       ctx.fillRect(
         Math.round(originX + (c.x + topPuff.dx) * z),
@@ -4852,9 +6168,16 @@ export class WorldEngine {
       ctx.lineWidth = isInspected ? 2 : 1.5;
       ctx.strokeRect(bx + 0.5, by + 0.5, boxW - 1, boxH - 1);
 
-      // Color swatch pip on left
+      // Color swatch pip on left (plus subtle alliance diamond dot when allied)
       ctx.fillStyle = k.color;
       ctx.fillRect(bx + 3, by + 4, 4, boxH - 8);
+      if (k.allianceId !== undefined) {
+        const alliance = this.civSim.getAlliance(this.world, k.allianceId);
+        if (alliance) {
+          ctx.fillStyle = alliance.color;
+          ctx.fillRect(bx + 3, by + 2, 4, 2);
+        }
+      }
 
       ctx.fillStyle = '#f1f5f9';
       ctx.fillText(label, sx + (atWar ? -2 : 2), sy + 0.5);
@@ -4883,14 +6206,19 @@ export class WorldEngine {
 
     for (let i = 0; i < creatures.length; i++) {
       const c: Creature = creatures[i];
-      if (c.kind === 'dragon') continue;
+      if (c.kind === 'dragon' || c.kind === 'ufo') continue;
 
       const sx = Math.round(originX + c.x * z);
       const sy = Math.round(originY + c.y * z);
       if (sx < -24 || sx > this.viewW + 24 || sy < -24 || sy > this.viewH + 24) continue;
 
       const stepOsc = Math.sin(c.animPhase);
-      const bob = Math.abs(stepOsc) > 0.55 ? -Math.max(1, Math.round(px * 0.4)) : 0;
+      const isLifted = this.magnetCreatureIds.has(c.id);
+      const liftPx = isLifted
+        ? Math.round(z * (1.25 + Math.sin(this.fxTime * 8 + c.id) * 0.22))
+        : 0;
+      const bob =
+        (Math.abs(stepOsc) > 0.55 && !isLifted ? -Math.max(1, Math.round(px * 0.4)) : 0) - liftPx;
 
       if (c.kind === 'zombie') {
         const left = sx - Math.floor((px * 3) / 2);
@@ -5005,6 +6333,110 @@ export class WorldEngine {
         const legOff = stepOsc > 0 ? 1 : -1;
         ctx.fillRect(left + px + legOff, top + px * 2, Math.max(1, Math.floor(px * 0.85)), px);
         ctx.fillRect(left + px * 3 - legOff, top + px * 2, Math.max(1, Math.floor(px * 0.85)), px);
+      } else if (c.kind === 'skeleton') {
+        const left = sx - Math.floor((px * 3) / 2);
+        const top = sy - px * 4 + bob;
+
+        // Shadow
+        ctx.fillStyle = 'rgba(12, 6, 20, 0.45)';
+        ctx.fillRect(left, sy - Math.max(1, Math.floor(px * 0.4)), px * 3, Math.max(1, Math.floor(px * 0.7)));
+
+        if (c.hitFlash > 0.2) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(left, top, px * 3, px * 4);
+          continue;
+        }
+
+        // Ivory pixel skull + dark eye sockets
+        ctx.fillStyle = '#f1f5f9';
+        ctx.fillRect(left + Math.floor(px * 0.5), top, px * 2, Math.max(2, Math.round(px * 1.15)));
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(left + Math.floor(px * 0.7), top + Math.floor(px * 0.35), Math.max(1, Math.floor(px * 0.45)), Math.max(1, Math.floor(px * 0.45)));
+        ctx.fillRect(left + Math.floor(px * 1.75), top + Math.floor(px * 0.35), Math.max(1, Math.floor(px * 0.45)), Math.max(1, Math.floor(px * 0.45)));
+
+        // Slender ribcage torso
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fillRect(left + Math.floor(px * 0.5), top + px, px * 2, px * 2);
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(left + px, top + px + Math.max(1, Math.floor(px * 0.45)), px, Math.max(1, Math.floor(px * 0.4)));
+        ctx.fillRect(left + px, top + px * 2 + Math.max(1, Math.floor(px * 0.15)), px, Math.max(1, Math.floor(px * 0.4)));
+
+        // Rusty iron sword held on facing side
+        const swordX = c.facing > 0 ? left + px * 3 : left - px;
+        ctx.fillStyle = '#94a3b8';
+        ctx.fillRect(swordX, top + Math.floor(px * 0.5), Math.max(1, Math.floor(px * 0.75)), px * 2);
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(swordX, top + px * 2, Math.max(1, Math.floor(px * 0.85)), Math.max(1, Math.floor(px * 0.55)));
+
+        // Marching bone legs
+        ctx.fillStyle = '#e2e8f0';
+        if (stepOsc > 0.25) {
+          ctx.fillRect(left + Math.floor(px * 0.5), top + px * 3, Math.max(1, Math.floor(px * 0.8)), px);
+          ctx.fillRect(left + Math.floor(px * 1.8), top + px * 3 - Math.max(1, Math.floor(px * 0.35)), Math.max(1, Math.floor(px * 0.8)), px);
+        } else {
+          ctx.fillRect(left + Math.floor(px * 0.5), top + px * 3 - Math.max(1, Math.floor(px * 0.35)), Math.max(1, Math.floor(px * 0.8)), px);
+          ctx.fillRect(left + Math.floor(px * 1.8), top + px * 3, Math.max(1, Math.floor(px * 0.8)), px);
+        }
+      } else if (c.kind === 'demon') {
+        const w = px * 4;
+        const h = px * 5;
+        const left = sx - Math.floor(w / 2);
+        const top = sy - h + bob;
+        const flameFlick = (Math.floor(this.fxTime * 14) + c.id) & 1;
+
+        // Fiery ground shadow
+        ctx.fillStyle = 'rgba(30, 8, 8, 0.55)';
+        ctx.fillRect(left, sy - Math.max(1, Math.floor(px * 0.45)), w, Math.max(2, Math.floor(px * 0.85)));
+
+        if (c.hitFlash > 0.2) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(left, top, w, h);
+          continue;
+        }
+
+        // Dark curved horns above head
+        ctx.fillStyle = '#1e141c';
+        ctx.fillRect(left + Math.floor(px * 0.4), top - Math.max(1, Math.floor(px * 0.7)), Math.max(1, Math.floor(px * 0.85)), px);
+        ctx.fillRect(left + w - Math.floor(px * 1.25), top - Math.max(1, Math.floor(px * 0.7)), Math.max(1, Math.floor(px * 0.85)), px);
+
+        // Crimson head + glowing yellow eyes
+        ctx.fillStyle = '#dc2626';
+        ctx.fillRect(left + px, top, px * 2, Math.max(2, Math.round(px * 1.3)));
+        ctx.fillStyle = '#fde047';
+        ctx.fillRect(left + px + Math.floor(px * 0.25), top + Math.floor(px * 0.45), Math.max(1, Math.floor(px * 0.45)), Math.max(1, Math.floor(px * 0.45)));
+        ctx.fillRect(left + px * 2 + Math.floor(px * 0.25), top + Math.floor(px * 0.45), Math.max(1, Math.floor(px * 0.45)), Math.max(1, Math.floor(px * 0.45)));
+
+        // Broad red demon torso & dark pauldrons
+        ctx.fillStyle = '#991b1b';
+        ctx.fillRect(left, top + px, w, Math.round(px * 2.4));
+        ctx.fillStyle = '#ef4444';
+        ctx.fillRect(left + px, top + px, px * 2, px * 2);
+        ctx.fillStyle = '#2b1216';
+        ctx.fillRect(left, top + px * 3, w, Math.max(1, Math.floor(px * 0.65)));
+
+        // Blazing pixel fire sword!
+        const swordX = c.facing > 0 ? left + w : left - Math.max(2, Math.round(px * 1.2));
+        ctx.fillStyle = '#f97316';
+        ctx.fillRect(swordX, top - Math.floor(px * 0.4), Math.max(2, Math.round(px * 1.1)), Math.round(px * 3.1));
+        ctx.fillStyle = flameFlick === 0 ? '#fde047' : '#fff7aa';
+        ctx.fillRect(
+          swordX + (flameFlick === 0 ? 0 : Math.max(1, Math.floor(px * 0.35))),
+          top - Math.floor(px * 0.7),
+          Math.max(1, Math.floor(px * 0.65)),
+          Math.round(px * 2.3)
+        );
+        ctx.fillStyle = '#1e141c';
+        ctx.fillRect(swordX, top + Math.round(px * 2.5), Math.max(2, Math.round(px * 1.1)), Math.max(1, Math.floor(px * 0.55)));
+
+        // Marching dark cloven legs
+        ctx.fillStyle = '#450a0a';
+        if (stepOsc > 0.25) {
+          ctx.fillRect(left + Math.floor(px * 0.5), top + Math.round(px * 3.6), px, Math.round(px * 1.4));
+          ctx.fillRect(left + w - Math.floor(px * 1.5), top + Math.round(px * 3.2), px, Math.round(px * 1.4));
+        } else {
+          ctx.fillRect(left + Math.floor(px * 0.5), top + Math.round(px * 3.2), px, Math.round(px * 1.4));
+          ctx.fillRect(left + w - Math.floor(px * 1.5), top + Math.round(px * 3.6), px, Math.round(px * 1.4));
+        }
       }
     }
   }
@@ -5521,10 +6953,42 @@ export class WorldEngine {
       return;
     }
 
-    const radius = this.getBrushRadius();
+    if (this.crabzilla) {
+      const arm = Math.max(8, Math.round(z * 1.4));
+      ctx.save();
+      ctx.strokeStyle = '#090d14';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(centerScreenX, centerScreenY, arm * 0.7, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = this.crabzilla.laserActive ? '#fde047' : '#ef4444';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(centerScreenX, centerScreenY, arm * 0.7, 0, Math.PI * 2);
+      ctx.moveTo(centerScreenX - arm, centerScreenY);
+      ctx.lineTo(centerScreenX + arm, centerScreenY);
+      ctx.moveTo(centerScreenX, centerScreenY - arm);
+      ctx.lineTo(centerScreenX, centerScreenY + arm);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    const radius =
+      this.activeTool === 'divine_magnet'
+        ? Math.max(5.5, this.getBrushRadius() * 1.15)
+        : this.getBrushRadius();
     const ringColor =
       this.activeTool === 'rain'
         ? '#7cd8ff'
+        : this.activeTool === 'divine_magnet'
+        ? '#38bdf8'
+        : this.activeTool === 'madness'
+        ? '#c084fc'
+        : this.activeTool === 'blessing_shield'
+        ? '#fde047'
+        : this.activeTool === 'grey_goo'
+        ? '#cbd5e1'
         : this.activeTool === 'fire' || this.activeTool === 'lava'
         ? '#ff8c38'
         : '#f8d264';
@@ -5566,5 +7030,1108 @@ export class WorldEngine {
       ctx.lineWidth = 1;
       ctx.strokeRect(px, py, Math.round(z), Math.round(z));
     }
+  }
+
+  // ---- Classic WorldBox Powers: Magnet, Madness, Blessing/Shield, Infinity Coin, Grey Goo, UFO, Crabzilla ----
+
+  private updateDivineMagnet(dt: number): void {
+    const cx = Math.max(2, Math.min(this.world.width - 3, this.hoverWorldX));
+    const cy = Math.max(2, Math.min(this.world.height - 3, this.hoverWorldY));
+    const captureR = Math.max(5.5, this.getBrushRadius() * 1.15);
+    const captureRSq = captureR * captureR;
+
+    // 1. Capture nearby civilization units and ground creatures (excluding flying dragons & UFOs)
+    for (let i = 0; i < this.world.entities.length; i++) {
+      const u = this.world.entities[i];
+      if (u.hp <= 0) continue;
+      const dx = u.x - cx;
+      const dy = u.y - cy;
+      if (dx * dx + dy * dy <= captureRSq) {
+        this.magnetUnitIds.add(u.id);
+      }
+    }
+    for (let i = 0; i < this.world.creatures.length; i++) {
+      const c = this.world.creatures[i];
+      if (c.hp <= 0 || c.kind === 'dragon' || c.kind === 'ufo') continue;
+      const dx = c.x - cx;
+      const dy = c.y - cy;
+      if (dx * dx + dy * dy <= captureRSq) {
+        this.magnetCreatureIds.add(c.id);
+      }
+    }
+
+    // 2. Smoothly lift and swirl all captured entities beneath the cursor
+    const pull = 1 - Math.exp(-13 * dt);
+    const swirlR = Math.min(2.8, Math.max(1.1, captureR * 0.28));
+
+    if (this.magnetUnitIds.size > 0) {
+      for (let i = 0; i < this.world.entities.length; i++) {
+        const u = this.world.entities[i];
+        if (!this.magnetUnitIds.has(u.id)) continue;
+        const angle = this.fxTime * 3.8 + u.id * 1.618;
+        const r = swirlR * (0.35 + ((u.id * 31) % 65) / 100);
+        const tx = Math.max(2, Math.min(this.world.width - 3, cx + Math.cos(angle) * r));
+        const ty = Math.max(2, Math.min(this.world.height - 3, cy + Math.sin(angle) * r));
+        u.x += (tx - u.x) * pull;
+        u.y += (ty - u.y) * pull;
+        u.vx = 0;
+        u.vy = 0;
+      }
+    }
+
+    if (this.magnetCreatureIds.size > 0) {
+      for (let i = 0; i < this.world.creatures.length; i++) {
+        const c = this.world.creatures[i];
+        if (!this.magnetCreatureIds.has(c.id)) continue;
+        const angle = -this.fxTime * 3.4 + c.id * 2.13;
+        const r = swirlR * (0.4 + ((c.id * 29) % 60) / 100);
+        const tx = Math.max(2, Math.min(this.world.width - 3, cx + Math.cos(angle) * r));
+        const ty = Math.max(2, Math.min(this.world.height - 3, cy + Math.sin(angle) * r));
+        c.x += (tx - c.x) * pull;
+        c.y += (ty - c.y) * pull;
+        c.vx = 0;
+        c.vy = 0;
+      }
+    }
+
+    this.magnetSoundAccum += dt;
+    if (this.magnetSoundAccum >= 0.24) {
+      this.magnetSoundAccum = 0;
+      soundEngine.playMagnetHum();
+      this.pushParticle({
+        kind: 'spark',
+        x: cx + (Math.random() - 0.5) * captureR * 0.9,
+        y: cy + (Math.random() - 0.5) * captureR * 0.9,
+        vx: (Math.random() - 0.5) * 3,
+        vy: -3 - Math.random() * 3,
+        gravity: -1,
+        life: 0,
+        maxLife: 0.35,
+        color: '#7dd3fc',
+        size: 0.9,
+      });
+    }
+  }
+
+  private releaseDivineMagnet(): void {
+    const hadEntities = this.magnetUnitIds.size > 0 || this.magnetCreatureIds.size > 0;
+    const cx = Math.max(2, Math.min(this.world.width - 3, this.hoverWorldX));
+    const cy = Math.max(2, Math.min(this.world.height - 3, this.hoverWorldY));
+
+    if (hadEntities) {
+      const scatterR = Math.min(3.4, Math.max(1.2, Math.sqrt(this.magnetUnitIds.size + this.magnetCreatureIds.size) * 0.55));
+      for (let i = 0; i < this.world.entities.length; i++) {
+        const u = this.world.entities[i];
+        if (!this.magnetUnitIds.has(u.id)) continue;
+        const a = Math.random() * Math.PI * 2;
+        const r = Math.random() * scatterR;
+        u.x = Math.max(2, Math.min(this.world.width - 3, cx + Math.cos(a) * r));
+        u.y = Math.max(2, Math.min(this.world.height - 3, cy + Math.sin(a) * r));
+        u.targetX = u.x;
+        u.targetY = u.y;
+      }
+      for (let i = 0; i < this.world.creatures.length; i++) {
+        const c = this.world.creatures[i];
+        if (!this.magnetCreatureIds.has(c.id)) continue;
+        const a = Math.random() * Math.PI * 2;
+        const r = Math.random() * scatterR;
+        c.x = Math.max(2, Math.min(this.world.width - 3, cx + Math.cos(a) * r));
+        c.y = Math.max(2, Math.min(this.world.height - 3, cy + Math.sin(a) * r));
+        c.targetX = c.x;
+        c.targetY = c.y;
+      }
+      this.shockwaves.push({
+        x: cx,
+        y: cy,
+        radius: 0.6,
+        maxRadius: Math.max(3.5, scatterR + 1.5),
+        life: 0,
+        maxLife: 0.32,
+        color: '#38bdf8',
+      });
+      this.civSim.recomputeKingdomMetrics(this.world);
+      this.territoryDirty = true;
+      soundEngine.playUiClick(440);
+    }
+
+    this.magnetUnitIds.clear();
+    this.magnetCreatureIds.clear();
+    this.magnetActive = false;
+  }
+
+  private applyMadnessPowderAt(cx: number, cy: number, radius: number): void {
+    const rSq = radius * radius;
+    let affected = 0;
+    for (let i = 0; i < this.world.entities.length; i++) {
+      const u = this.world.entities[i];
+      if (u.hp <= 0) continue;
+      const dx = u.x - cx;
+      const dy = u.y - cy;
+      if (dx * dx + dy * dy <= rSq) {
+        u.madness = true;
+        affected++;
+      }
+    }
+
+    const burstCount = Math.min(10, Math.max(4, Math.round(radius * 1.4)));
+    for (let i = 0; i < burstCount; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.random() * radius;
+      this.pushParticle({
+        kind: 'spark',
+        x: cx + Math.cos(a) * r,
+        y: cy + Math.sin(a) * r,
+        vx: (Math.random() - 0.5) * 4,
+        vy: -2.5 - Math.random() * 4.5,
+        gravity: 3,
+        life: 0,
+        maxLife: 0.35 + Math.random() * 0.25,
+        color: i % 2 === 0 ? '#e879f9' : '#9333ea',
+        size: 1.0,
+      });
+    }
+
+    if (affected > 0 || Math.random() < 0.45) {
+      soundEngine.playMadnessSpark();
+    }
+  }
+
+  private applyBlessingShieldAt(cx: number, cy: number, radius: number): void {
+    const rSq = radius * radius;
+    let curedAny = false;
+
+    for (let i = 0; i < this.world.entities.length; i++) {
+      const u = this.world.entities[i];
+      if (u.hp <= 0) continue;
+      const dx = u.x - cx;
+      const dy = u.y - cy;
+      if (dx * dx + dy * dy <= rSq) {
+        this.civSim.blessUnit(u);
+        curedAny = true;
+      }
+    }
+
+    // Purify zombies within the golden blessing light!
+    let zombieCured = false;
+    for (let i = this.world.creatures.length - 1; i >= 0; i--) {
+      const c = this.world.creatures[i];
+      if (c.kind !== 'zombie') continue;
+      const dx = c.x - cx;
+      const dy = c.y - cy;
+      if (dx * dx + dy * dy <= rSq) {
+        const zx = c.x;
+        const zy = c.y;
+        this.world.creatures.splice(i, 1);
+        this.civSim.cureZombieAt(this.world, zx, zy, this.yearFloat, this.civCallbacks);
+        zombieCured = true;
+        curedAny = true;
+        for (let p = 0; p < 5; p++) {
+          this.pushParticle({
+            kind: 'spark',
+            x: zx,
+            y: zy,
+            vx: (Math.random() - 0.5) * 6,
+            vy: -3 - Math.random() * 5,
+            gravity: 5,
+            life: 0,
+            maxLife: 0.4,
+            color: p % 2 === 0 ? '#fde047' : '#ffffff',
+            size: 1.1,
+          });
+        }
+      }
+    }
+
+    if (zombieCured) {
+      this.territoryDirty = true;
+    }
+
+    const sparkCount = Math.min(10, Math.max(4, Math.round(radius * 1.4)));
+    for (let i = 0; i < sparkCount; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.random() * radius;
+      this.pushParticle({
+        kind: 'spark',
+        x: cx + Math.cos(a) * r,
+        y: cy + Math.sin(a) * r,
+        vx: (Math.random() - 0.5) * 3,
+        vy: -3 - Math.random() * 4.5,
+        gravity: 2,
+        life: 0,
+        maxLife: 0.36 + Math.random() * 0.25,
+        color: i % 3 === 0 ? '#ffffff' : '#fde047',
+        size: 1.0,
+      });
+    }
+
+    if (curedAny || Math.random() < 0.45) {
+      soundEngine.playBlessingChime();
+    }
+  }
+
+  private triggerInfinityCoin(): void {
+    type LivingRef = { kind: 'unit' | 'creature'; id: number };
+    const living: LivingRef[] = [];
+    for (let i = 0; i < this.world.entities.length; i++) {
+      if (this.world.entities[i].hp > 0) {
+        living.push({ kind: 'unit', id: this.world.entities[i].id });
+      }
+    }
+    for (let i = 0; i < this.world.creatures.length; i++) {
+      if (this.world.creatures[i].hp > 0) {
+        living.push({ kind: 'creature', id: this.world.creatures[i].id });
+      }
+    }
+
+    // Fisher-Yates shuffle to select exact 50% at random
+    for (let i = living.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = living[i];
+      living[i] = living[j];
+      living[j] = tmp;
+    }
+
+    const total = living.length;
+    const removeCount = total === 1 ? 1 : Math.floor(total / 2);
+    const removedUnits = new Set<number>();
+    const removedCreatures = new Set<number>();
+
+    for (let i = 0; i < removeCount; i++) {
+      if (living[i].kind === 'unit') {
+        removedUnits.add(living[i].id);
+      } else {
+        removedCreatures.add(living[i].id);
+      }
+    }
+
+    let dustBudget = 110;
+    const spawnDust = (x: number, y: number) => {
+      if (dustBudget <= 0) return;
+      dustBudget--;
+      for (let k = 0; k < 2; k++) {
+        this.pushParticle({
+          kind: 'spark',
+          x,
+          y,
+          vx: (Math.random() - 0.5) * 6,
+          vy: -3 - Math.random() * 6,
+          gravity: -1.5,
+          life: 0,
+          maxLife: 0.45 + Math.random() * 0.35,
+          color: k === 0 ? '#fde047' : '#94a3b8',
+          size: 1.05,
+        });
+      }
+    };
+
+    for (let i = this.world.entities.length - 1; i >= 0; i--) {
+      const u = this.world.entities[i];
+      if (removedUnits.has(u.id)) {
+        spawnDust(u.x, u.y);
+        this.world.entities.splice(i, 1);
+      }
+    }
+    for (let i = this.world.creatures.length - 1; i >= 0; i--) {
+      const c = this.world.creatures[i];
+      if (removedCreatures.has(c.id)) {
+        spawnDust(c.x, c.y);
+        this.world.creatures.splice(i, 1);
+      }
+    }
+
+    this.coinFlashTimer = 1.45;
+    this.flashColor = '#fde047';
+    this.flashAlpha = 0.72;
+    this.shakeIntensity = Math.max(this.shakeIntensity, 7.5);
+    soundEngine.playInfinityCoin();
+
+    this.civSim.recomputeKingdomMetrics(this.world);
+    this.territoryDirty = true;
+
+    const msg =
+      removeCount > 0
+        ? `La Moneda de Thanos desintegró al 50% de la vida (${removeCount} seres)`
+        : 'La Moneda de Thanos brilló sobre un mundo sin criaturas vivas';
+    this.emitWorldEvent(msg, '#fbbf24', this.camera.x, this.camera.y, true);
+    this.emitHudSnapshot(true);
+  }
+
+  private stepGreyGooSimulation(): void {
+    const w = this.world.width;
+    const h = this.world.height;
+    const { tiles, elevation, trees, territory, fire, lavaTemp, greyGoo } = this.world;
+    if (!greyGoo) return;
+
+    const next = this.greyGooNext;
+    next.fill(0);
+
+    let minX = w;
+    let maxX = -1;
+    let minY = h;
+    let maxY = -1;
+    let nextCount = 0;
+    let terrainChanged = false;
+    let civChanged = false;
+
+    const dirs = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ];
+
+    for (let y = 1; y < h - 1; y++) {
+      const row = y * w;
+      for (let x = 1; x < w - 1; x++) {
+        const idx = row + x;
+        const state = greyGoo[idx];
+        if (state === 0) continue;
+
+        if (state === 1) {
+          // Fading nanobot shimmer on freshly devoured water: vanishes unless adjacent land exists
+          let hasAdjLand = false;
+          for (let d = 0; d < 4; d++) {
+            const nIdx = idx + dirs[d][1] * w + dirs[d][0];
+            const nt = tiles[nIdx] as TileType;
+            if (nt >= TileType.SAND && nt !== TileType.LAVA) {
+              hasAdjLand = true;
+              if (next[nIdx] < 2) next[nIdx] = 2;
+            }
+          }
+          if (hasAdjLand) {
+            if (x - 1 < minX) minX = x - 1;
+            if (x + 1 > maxX) maxX = x + 1;
+            if (y - 1 < minY) minY = y - 1;
+            if (y + 1 > maxY) maxY = y + 1;
+          } else {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+          terrainChanged = true;
+          continue;
+        }
+
+        // State >= 2: active nanobot cell devours this tile into DEEP_WATER and replicates onto adjacent land!
+        if (tiles[idx] !== TileType.DEEP_WATER) {
+          tiles[idx] = TileType.DEEP_WATER;
+          elevation[idx] = 38;
+          trees[idx] = 0;
+          lavaTemp[idx] = 0;
+          this.extinguishTile(idx);
+          if (territory[idx] > 0) {
+            territory[idx] = 0;
+            this.territoryDirty = true;
+          }
+          terrainChanged = true;
+        }
+
+        let spreadAny = false;
+        for (let d = 0; d < 4; d++) {
+          const nx = x + dirs[d][0];
+          const ny = y + dirs[d][1];
+          const nIdx = ny * w + nx;
+          const nt = tiles[nIdx] as TileType;
+          if (nt >= TileType.SAND && nt !== TileType.LAVA) {
+            if (Math.random() < 0.74) {
+              next[nIdx] = 2;
+              spreadAny = true;
+            } else {
+              // Keep this cell alive one more tick so it finishes eating remaining land neighbors
+              next[idx] = 2;
+              spreadAny = true;
+            }
+          }
+        }
+
+        // Leave a 1-tick metallic shimmer on the newly devoured cell if it just spread
+        if (spreadAny && next[idx] === 0) {
+          next[idx] = 1;
+        }
+
+        if (x - 1 < minX) minX = x - 1;
+        if (x + 1 > maxX) maxX = x + 1;
+        if (y - 1 < minY) minY = y - 1;
+        if (y + 1 > maxY) maxY = y + 1;
+      }
+    }
+
+    // Copy next buffer into world.greyGoo and recount active cells
+    for (let i = 0; i < greyGoo.length; i++) {
+      const v = next[i];
+      greyGoo[i] = v;
+      if (v > 0) nextCount++;
+    }
+    this.activeGreyGooCount = nextCount;
+
+    if (terrainChanged && maxX >= minX && maxY >= minY) {
+      // Devour houses, ports, units, and ground creatures standing on devoured/goo tiles
+      for (let i = this.world.houses.length - 1; i >= 0; i--) {
+        const house = this.world.houses[i];
+        const hIdx = house.y * w + house.x;
+        if (tiles[hIdx] === TileType.DEEP_WATER || greyGoo[hIdx] > 0) {
+          this.world.houses.splice(i, 1);
+          civChanged = true;
+        }
+      }
+      for (let i = this.world.ports.length - 1; i >= 0; i--) {
+        const p = this.world.ports[i];
+        const lIdx = p.landY * w + p.landX;
+        if (tiles[lIdx] === TileType.DEEP_WATER || greyGoo[lIdx] > 0) {
+          this.world.ports.splice(i, 1);
+          civChanged = true;
+        }
+      }
+      for (let i = this.world.entities.length - 1; i >= 0; i--) {
+        const u = this.world.entities[i];
+        const uIdx = Math.floor(u.y) * w + Math.floor(u.x);
+        if (greyGoo[uIdx] > 0) {
+          this.world.entities.splice(i, 1);
+          civChanged = true;
+        }
+      }
+      for (let i = this.world.creatures.length - 1; i >= 0; i--) {
+        const c = this.world.creatures[i];
+        if (c.kind === 'dragon' || c.kind === 'ufo') continue;
+        const cIdx = Math.floor(c.y) * w + Math.floor(c.x);
+        if (greyGoo[cIdx] > 0) {
+          this.world.creatures.splice(i, 1);
+        }
+      }
+
+      this.renderer.bakeRegion(
+        this.world,
+        Math.max(0, minX),
+        Math.max(0, minY),
+        Math.min(w - 1, maxX),
+        Math.min(h - 1, maxY)
+      );
+      this.civSim.markIslandsDirty();
+      if (civChanged) {
+        this.civSim.recomputeKingdomMetrics(this.world);
+        this.territoryDirty = true;
+      }
+      if (nextCount > 0 && Math.random() < 0.35) {
+        soundEngine.playGreyGooPulse();
+      }
+    }
+  }
+
+  private spawnCrashingUfo(x: number, y: number): void {
+    const angle = Math.random() * Math.PI * 2;
+    this.crashingUfos.push({
+      x,
+      y,
+      vx: Math.cos(angle) * 6.5,
+      vy: Math.sin(angle) * 4.5,
+      alt: 3.1,
+      spin: 0,
+    });
+    soundEngine.playUfoLaser();
+  }
+
+  private updateCrashingUfos(dt: number): void {
+    for (let i = this.crashingUfos.length - 1; i >= 0; i--) {
+      const u = this.crashingUfos[i];
+      u.x = Math.max(3, Math.min(this.world.width - 4, u.x + u.vx * dt));
+      u.y = Math.max(3, Math.min(this.world.height - 4, u.y + u.vy * dt));
+      u.alt -= dt * 5.4;
+      u.spin += dt * 18;
+
+      this.pushParticle({
+        kind: 'smoke',
+        x: u.x + (Math.random() - 0.5) * 0.8,
+        y: u.y - Math.max(0, u.alt),
+        vx: (Math.random() - 0.5) * 3,
+        vy: -2 - Math.random() * 3,
+        gravity: -1,
+        life: 0,
+        maxLife: 0.35,
+        color: Math.random() < 0.45 ? '#4ade80' : '#334155',
+        size: 1.25,
+      });
+
+      if (u.alt <= 0) {
+        this.crashingUfos.splice(i, 1);
+        this.detonateUfoCrash(u.x, u.y);
+      }
+    }
+  }
+
+  private detonateUfoCrash(wx: number, wy: number): void {
+    const cx = Math.floor(wx);
+    const cy = Math.floor(wy);
+    const w = this.world.width;
+    const h = this.world.height;
+    const radius = 4.2;
+    const rCeil = Math.ceil(radius);
+    const minX = Math.max(1, cx - rCeil);
+    const maxX = Math.min(w - 2, cx + rCeil);
+    const minY = Math.max(1, cy - rCeil);
+    const maxY = Math.min(h - 2, cy + rCeil);
+
+    const { tiles, elevation, trees, territory } = this.world;
+    for (let y = minY; y <= maxY; y++) {
+      for (let x = minX; x <= maxX; x++) {
+        const d = Math.hypot(x - cx, y - cy);
+        if (d > radius) continue;
+        const idx = y * w + x;
+        const t = tiles[idx] as TileType;
+        if (d < radius * 0.45) {
+          tiles[idx] = TileType.ASH;
+          trees[idx] = 0;
+          elevation[idx] = Math.max(108, elevation[idx] - 18);
+          territory[idx] = 0;
+          this.igniteTile(idx, 200);
+        } else if (t >= TileType.SAND && t !== TileType.LAVA) {
+          tiles[idx] = TileType.ASH;
+          trees[idx] = 0;
+          if (Math.random() < 0.7) this.igniteTile(idx, 160);
+        }
+      }
+    }
+
+    // Damage houses, units, and creatures in crash blast
+    for (let i = this.world.houses.length - 1; i >= 0; i--) {
+      const hs = this.world.houses[i];
+      if (Math.hypot(hs.x + 0.5 - wx, hs.y + 0.5 - wy) <= 5.2) {
+        this.world.houses.splice(i, 1);
+      }
+    }
+    this.applyRadialKnockback(wx, wy, 6.2, 18, 85);
+    this.civSim.destroyNavalInRadius(this.world, wx, wy, 5.2, 95, this.civCallbacks);
+    this.civSim.recomputeKingdomMetrics(this.world);
+    this.civSim.markIslandsDirty();
+    this.territoryDirty = true;
+
+    this.renderer.bakeRegion(this.world, minX, minY, maxX, maxY);
+    this.shockwaves.push({
+      x: wx,
+      y: wy,
+      radius: 0.8,
+      maxRadius: 9.5,
+      life: 0,
+      maxLife: 0.55,
+      color: '#4ade80',
+    });
+    for (let i = 0; i < 22; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const spd = 4 + Math.random() * 14;
+      this.pushParticle({
+        kind: i % 3 === 0 ? 'smoke' : 'ember',
+        x: wx,
+        y: wy,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd - 3,
+        gravity: i % 3 === 0 ? -2 : 12,
+        life: 0,
+        maxLife: 0.35 + Math.random() * 0.35,
+        color: i % 3 === 0 ? '#4ade80' : i % 2 === 0 ? '#ff6a1a' : '#fde047',
+        size: 1.4,
+      });
+    }
+
+    this.shakeIntensity = Math.max(this.shakeIntensity, 8.5);
+    this.flashColor = '#4ade80';
+    this.flashAlpha = 0.28;
+    soundEngine.playMeteorImpact();
+    this.emitWorldEvent('¡Un OVNI fue derribado y explotó al estrellarse!', '#4ade80', wx, wy, true);
+  }
+
+  private spawnCrabzillaAt(wx: number, wy: number): void {
+    const cx = Math.max(5, Math.min(this.world.width - 6, wx));
+    const cy = Math.max(5, Math.min(this.world.height - 6, wy));
+    this.crabzilla = {
+      x: cx,
+      y: cy,
+      facing: 1,
+      legPhase: 0,
+      laserActive: false,
+      laserTargetX: cx + 8,
+      laserTargetY: cy,
+      laserDamageAccum: 0,
+      stompAccum: 0,
+    };
+    this.isPainting = false;
+    this.cameraFocusTarget = null;
+    if (this.camera.targetZoom < 7.5) {
+      this.camera.targetZoom = 8.5;
+    }
+    this.shockwaves.push({
+      x: cx,
+      y: cy,
+      radius: 1,
+      maxRadius: 13,
+      life: 0,
+      maxLife: 0.6,
+      color: '#ef4444',
+    });
+    this.shakeIntensity = Math.max(this.shakeIntensity, 9);
+    soundEngine.playCrabzillaRoar();
+    this.emitWorldEvent('¡Crabzilla ha emergido para arrasar el mundo!', '#ef4444', cx, cy, true);
+    this.emitHudSnapshot(true);
+  }
+
+  private updateCrabzilla(dt: number): void {
+    const crab = this.crabzilla;
+    if (!crab) return;
+
+    let moveX = 0;
+    let moveY = 0;
+    if (this.heldKeys.has('KeyW') || this.heldKeys.has('ArrowUp')) moveY -= 1;
+    if (this.heldKeys.has('KeyS') || this.heldKeys.has('ArrowDown')) moveY += 1;
+    if (this.heldKeys.has('KeyA') || this.heldKeys.has('ArrowLeft')) moveX -= 1;
+    if (this.heldKeys.has('KeyD') || this.heldKeys.has('ArrowRight')) moveX += 1;
+
+    const isMoving = moveX !== 0 || moveY !== 0;
+    if (isMoving) {
+      const len = Math.hypot(moveX, moveY);
+      const speed = 14.5;
+      crab.x = Math.max(4, Math.min(this.world.width - 5, crab.x + (moveX / len) * speed * dt));
+      crab.y = Math.max(4, Math.min(this.world.height - 5, crab.y + (moveY / len) * speed * dt));
+      if (moveX !== 0) crab.facing = moveX > 0 ? 1 : -1;
+      crab.legPhase += dt * 15;
+
+      // Stomp splashes on water or dust/crushed houses on land as Crabzilla walks!
+      crab.stompAccum += dt;
+      if (crab.stompAccum >= 0.14) {
+        crab.stompAccum = 0;
+        const tx = Math.floor(crab.x);
+        const ty = Math.floor(crab.y);
+        const t = this.world.tiles[ty * this.world.width + tx] as TileType;
+        if (t === TileType.DEEP_WATER || t === TileType.SHALLOW_WATER) {
+          this.civCallbacks.onWaterSplash(crab.x, crab.y + 1.2, 4);
+        } else {
+          this.pushParticle({
+            kind: 'debris',
+            x: crab.x + (Math.random() - 0.5) * 3.2,
+            y: crab.y + 1.2,
+            vx: (Math.random() - 0.5) * 5,
+            vy: -2 - Math.random() * 3,
+            gravity: 12,
+            life: 0,
+            maxLife: 0.35,
+            color: '#a8a29e',
+            size: 1.1,
+          });
+        }
+        // Crush houses right underneath Crabzilla's giant legs
+        let crushed = false;
+        for (let i = this.world.houses.length - 1; i >= 0; i--) {
+          const hs = this.world.houses[i];
+          if (Math.hypot(hs.x + 0.5 - crab.x, hs.y + 0.5 - crab.y) <= 2.6) {
+            this.world.houses.splice(i, 1);
+            crushed = true;
+          }
+        }
+        if (crushed) {
+          this.civSim.recomputeKingdomMetrics(this.world);
+          this.territoryDirty = true;
+        }
+      }
+    } else {
+      crab.legPhase += dt * 2.5;
+    }
+
+    // Smooth camera follow locked to Crabzilla
+    const blend = 1 - Math.exp(-7.5 * dt);
+    this.camera.x += (crab.x - this.camera.x) * blend;
+    this.camera.y += (crab.y - this.camera.y) * blend;
+    this.clampCamera();
+
+    // Twin converging laser beams while holding left-click!
+    if (this.isPainting && crab.laserActive) {
+      crab.laserTargetX = Math.max(1, Math.min(this.world.width - 2, this.hoverWorldX));
+      crab.laserTargetY = Math.max(1, Math.min(this.world.height - 2, this.hoverWorldY));
+      if (Math.abs(crab.laserTargetX - crab.x) > 0.5) {
+        crab.facing = crab.laserTargetX >= crab.x ? 1 : -1;
+      }
+
+      crab.laserDamageAccum += dt;
+      if (crab.laserDamageAccum >= 0.075) {
+        crab.laserDamageAccum = 0;
+        this.applyCrabzillaLaserAt(crab.laserTargetX, crab.laserTargetY);
+      }
+    } else {
+      crab.laserDamageAccum = 0;
+    }
+  }
+
+  private applyCrabzillaLaserAt(wx: number, wy: number): void {
+    const cx = Math.floor(wx);
+    const cy = Math.floor(wy);
+    const w = this.world.width;
+    const h = this.world.height;
+    const radius = 3.2;
+    const rCeil = Math.ceil(radius);
+    const minX = Math.max(1, cx - rCeil);
+    const maxX = Math.min(w - 2, cx + rCeil);
+    const minY = Math.max(1, cy - rCeil);
+    const maxY = Math.min(h - 2, cy + rCeil);
+
+    const { tiles, trees, territory, greyGoo } = this.world;
+    let changed = false;
+
+    for (let y = minY; y <= maxY; y++) {
+      for (let x = minX; x <= maxX; x++) {
+        const d = Math.hypot(x - cx, y - cy);
+        if (d > radius) continue;
+        const idx = y * w + x;
+        const t = tiles[idx] as TileType;
+
+        if (greyGoo && greyGoo[idx] > 0) {
+          greyGoo[idx] = 0;
+          this.activeGreyGooCount = Math.max(0, this.activeGreyGooCount - 1);
+          changed = true;
+        }
+
+        if (t === TileType.DEEP_WATER || t === TileType.SHALLOW_WATER) {
+          if (Math.random() < 0.28) this.spawnSteamBurst(x + 0.5, y + 0.5, 1);
+          continue;
+        }
+        if (t === TileType.SNOW) {
+          tiles[idx] = TileType.MOUNTAIN;
+          changed = true;
+        } else if (t !== TileType.LAVA && t !== TileType.ASH) {
+          if (d < radius * 0.65 || Math.random() < 0.45) {
+            tiles[idx] = TileType.ASH;
+            trees[idx] = 0;
+            territory[idx] = 0;
+            changed = true;
+          }
+        }
+        if (t !== TileType.LAVA && Math.random() < 0.72) {
+          this.igniteTile(idx, 190);
+        }
+      }
+    }
+
+    if (changed) {
+      this.renderer.bakeRegion(this.world, minX, minY, maxX, maxY);
+      this.territoryDirty = true;
+    }
+
+    // Obliterate houses, ports, boats, units, and creatures at impact!
+    let civMutated = false;
+    for (let i = this.world.houses.length - 1; i >= 0; i--) {
+      const hs = this.world.houses[i];
+      if (Math.hypot(hs.x + 0.5 - wx, hs.y + 0.5 - wy) <= 3.8) {
+        this.world.houses.splice(i, 1);
+        civMutated = true;
+      }
+    }
+    this.civSim.destroyNavalInRadius(this.world, wx, wy, 4.0, 90, this.civCallbacks);
+
+    for (let i = this.world.entities.length - 1; i >= 0; i--) {
+      const u = this.world.entities[i];
+      if (Math.hypot(u.x - wx, u.y - wy) <= 3.8) {
+        u.hp -= 120;
+        u.hitFlash = 1;
+        if (u.hp <= 0) {
+          this.handleUnitDiedAt(u.x, u.y);
+          this.world.entities.splice(i, 1);
+          civMutated = true;
+        }
+      }
+    }
+    for (let i = this.world.creatures.length - 1; i >= 0; i--) {
+      const c = this.world.creatures[i];
+      if (Math.hypot(c.x - wx, c.y - wy) <= 4.0) {
+        c.hp -= 110;
+        c.hitFlash = 1;
+        if (c.hp <= 0) {
+          if (c.kind === 'ufo') {
+            this.spawnCrashingUfo(c.x, c.y);
+          }
+          this.world.creatures.splice(i, 1);
+        }
+      }
+    }
+
+    if (civMutated) {
+      this.civSim.recomputeKingdomMetrics(this.world);
+      this.territoryDirty = true;
+    }
+
+    for (let i = 0; i < 6; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const spd = 3 + Math.random() * 10;
+      this.pushParticle({
+        kind: 'ember',
+        x: wx + (Math.random() - 0.5) * 1.4,
+        y: wy + (Math.random() - 0.5) * 1.4,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd - 3,
+        gravity: 8,
+        life: 0,
+        maxLife: 0.25 + Math.random() * 0.2,
+        color: i % 2 === 0 ? '#ef4444' : '#fde047',
+        size: 1.25,
+      });
+    }
+
+    this.shakeIntensity = Math.max(this.shakeIntensity, 2.4);
+    soundEngine.playCrabzillaLaser();
+  }
+
+  private drawFlyingUfos(
+    ctx: CanvasRenderingContext2D,
+    originX: number,
+    originY: number
+  ): void {
+    const z = this.camera.zoom;
+    const px = Math.max(2, Math.round(z * 0.42));
+    const creatures = this.world.creatures;
+
+    const drawSaucer = (
+      sx: number,
+      sy: number,
+      bodyY: number,
+      phase: number,
+      hitFlash: number,
+      hpRatio: number,
+      laserTarget?: { x: number; y: number }
+    ) => {
+      // Ground shadow
+      ctx.fillStyle = 'rgba(5, 16, 12, 0.4)';
+      ctx.fillRect(sx - px * 4, sy - px, px * 8, px * 2);
+
+      // Green alien laser beam when firing!
+      if (laserTarget) {
+        const tx = Math.round(originX + laserTarget.x * z);
+        const ty = Math.round(originY + laserTarget.y * z);
+        ctx.save();
+        ctx.strokeStyle = 'rgba(34, 197, 94, 0.55)';
+        ctx.lineWidth = Math.max(4, px * 2.4);
+        ctx.beginPath();
+        ctx.moveTo(sx, bodyY + px);
+        ctx.lineTo(tx, ty);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#86efac';
+        ctx.lineWidth = Math.max(2, px);
+        ctx.beginPath();
+        ctx.moveTo(sx, bodyY + px);
+        ctx.lineTo(tx, ty);
+        ctx.stroke();
+
+        ctx.fillStyle = '#dcfce7';
+        ctx.fillRect(tx - px, ty - px, px * 2, px * 2);
+        ctx.restore();
+      }
+
+      // Outer dark silhouette outline
+      ctx.fillStyle = '#090d14';
+      ctx.fillRect(sx - px * 4 - 1, bodyY - px - 1, px * 8 + 2, px * 2 + 2);
+
+      // Metallic silver saucer hull
+      ctx.fillStyle = hitFlash > 0.2 ? '#ffffff' : '#64748b';
+      ctx.fillRect(sx - px * 4, bodyY - px, px * 8, px * 2);
+      ctx.fillStyle = hitFlash > 0.2 ? '#ffffff' : '#cbd5e1';
+      ctx.fillRect(sx - px * 3, bodyY - px, px * 6, px);
+
+      // Translucent cyan glass dome with tiny green alien silhouette
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(sx - px * 2, bodyY - px * 3, px * 4, px * 2);
+      ctx.fillStyle = '#bae6fd';
+      ctx.fillRect(sx - px, bodyY - px * 3, px, px);
+      ctx.fillStyle = '#4ade80';
+      ctx.fillRect(sx - Math.floor(px * 0.5), bodyY - px * 2, px, px);
+
+      // Rotating glowing neon-green rim lights
+      const lightStep = Math.floor(phase * 2) % 3;
+      for (let l = -3; l <= 2; l += 2) {
+        const active = ((l + 3) / 2) % 3 === lightStep;
+        ctx.fillStyle = active ? '#bbf7d0' : '#22c55e';
+        ctx.fillRect(sx + l * px, bodyY, px, Math.max(2, Math.floor(px * 0.7)));
+      }
+
+      // Boss HP bar when wounded
+      if (hpRatio < 1 && hpRatio > 0) {
+        const barW = px * 8;
+        const bx = sx - Math.floor(barW / 2);
+        const by = bodyY - px * 5;
+        ctx.fillStyle = '#090d14';
+        ctx.fillRect(bx - 1, by - 1, barW + 2, 5);
+        ctx.fillStyle = '#4ade80';
+        ctx.fillRect(bx, by, Math.round(barW * hpRatio), 3);
+      }
+    };
+
+    for (let i = 0; i < creatures.length; i++) {
+      const c = creatures[i];
+      if (c.kind !== 'ufo') continue;
+      const sx = Math.round(originX + c.x * z);
+      const sy = Math.round(originY + c.y * z);
+      if (sx < -90 || sx > this.viewW + 90 || sy < -90 || sy > this.viewH + 90) continue;
+
+      const hoverY = Math.round(Math.sin(c.animPhase) * px * 0.7);
+      const bodyY = sy - Math.round(z * 3.1) + hoverY;
+      drawSaucer(
+        sx,
+        sy,
+        bodyY,
+        c.animPhase,
+        c.hitFlash,
+        c.hp / c.maxHp,
+        c.breathTimer > 0 ? { x: c.breathTargetX, y: c.breathTargetY } : undefined
+      );
+    }
+
+    // Crashing spinning UFOs descending to impact!
+    for (let i = 0; i < this.crashingUfos.length; i++) {
+      const u = this.crashingUfos[i];
+      const sx = Math.round(originX + u.x * z + Math.sin(u.spin) * px);
+      const sy = Math.round(originY + u.y * z);
+      const bodyY = sy - Math.round(Math.max(0, u.alt) * z);
+      drawSaucer(sx, sy, bodyY, u.spin, 0.5, 0);
+    }
+  }
+
+  private drawCrabzilla(
+    ctx: CanvasRenderingContext2D,
+    originX: number,
+    originY: number
+  ): void {
+    const crab = this.crabzilla;
+    if (!crab) return;
+
+    const z = this.camera.zoom;
+    const px = Math.max(2, Math.round(z * 0.52));
+    const sx = Math.round(originX + crab.x * z);
+    const sy = Math.round(originY + crab.y * z);
+    const bob = Math.round(Math.sin(crab.legPhase) * px * 0.35);
+
+    // Massive shadow on land/water
+    ctx.fillStyle = 'rgba(8, 12, 20, 0.48)';
+    ctx.fillRect(sx - px * 6, sy + px, px * 12, px * 3);
+
+    // 6 Scuttling articulated crimson crab legs (3 left, 3 right)
+    ctx.fillStyle = '#7f1d1d';
+    for (let side = -1; side <= 1; side += 2) {
+      for (let leg = 0; leg < 3; leg++) {
+        const swing = Math.round(Math.sin(crab.legPhase + leg * 2.1 + side) * px * 0.8);
+        const lx = sx + side * (px * 4 + leg * px);
+        const ly = sy - px + leg * px + swing;
+        ctx.fillStyle = '#090d14';
+        ctx.fillRect(lx - 1, ly - 1, px * 2 + 2, px + 2);
+        ctx.fillStyle = '#991b1b';
+        ctx.fillRect(lx, ly, px * 2, px);
+        ctx.fillStyle = '#dc2626';
+        ctx.fillRect(lx + (side > 0 ? px : 0), ly + px, px, px);
+      }
+    }
+
+    // Giant Armored Pixel-Art Carapace Shell
+    const bodyY = sy - px * 4 + bob;
+    ctx.fillStyle = '#090d14';
+    ctx.fillRect(sx - px * 5 - 2, bodyY - px - 2, px * 10 + 4, px * 5 + 4);
+    ctx.fillStyle = '#b91c1c';
+    ctx.fillRect(sx - px * 5, bodyY - px, px * 10, px * 5);
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(sx - px * 4, bodyY - px * 2, px * 8, px * 4);
+    // Segmented dorsal armor highlights
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(sx - px * 3, bodyY - px * 2, px * 6, px * 2);
+    ctx.fillStyle = '#f87171';
+    ctx.fillRect(sx - px * 2, bodyY - px * 2, px * 4, px);
+    // Dark spiked ridges on shell
+    ctx.fillStyle = '#450a0a';
+    ctx.fillRect(sx - px * 3, bodyY + px, px * 6, px);
+
+    // Eyestalks & fierce glowing yellow kaiju eyes
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(sx - px * 2, bodyY - px * 4, px, px * 2);
+    ctx.fillRect(sx + px, bodyY - px * 4, px, px * 2);
+    ctx.fillStyle = '#090d14';
+    ctx.fillRect(sx - px * 2 - 1, bodyY - px * 5 - 1, px + 2, px + 2);
+    ctx.fillRect(sx + px - 1, bodyY - px * 5 - 1, px + 2, px + 2);
+    ctx.fillStyle = '#fde047';
+    ctx.fillRect(sx - px * 2, bodyY - px * 5, px, px);
+    ctx.fillRect(sx + px, bodyY - px * 5, px, px);
+
+    // Twin Giant Raised Pincers (left & right claws)
+    const clawL = { x: sx - px * 6, y: bodyY - px * 2 };
+    const clawR = { x: sx + px * 5, y: bodyY - px * 2 };
+
+    const drawClaw = (cx: number, cy: number) => {
+      ctx.fillStyle = '#090d14';
+      ctx.fillRect(cx - px - 1, cy - px * 2 - 1, px * 3 + 2, px * 3 + 2);
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(cx - px, cy - px * 2, px * 3, px * 3);
+      ctx.fillStyle = '#f87171';
+      ctx.fillRect(cx - px, cy - px * 2, px, px);
+      ctx.fillRect(cx + px, cy - px * 2, px, px);
+      // Glowing laser emitter core inside claw
+      ctx.fillStyle = crab.laserActive ? '#fef08a' : '#7f1d1d';
+      ctx.fillRect(cx, cy - px, px, px);
+    };
+    drawClaw(clawL.x, clawL.y);
+    drawClaw(clawR.x, clawR.y);
+
+    // Twin Converging Crimson-Gold Laser Beams!
+    if (crab.laserActive) {
+      const tx = Math.round(originX + crab.laserTargetX * z);
+      const ty = Math.round(originY + crab.laserTargetY * z);
+      const beams = [
+        { x: clawL.x + Math.floor(px * 0.5), y: clawL.y - Math.floor(px * 0.5) },
+        { x: clawR.x + Math.floor(px * 0.5), y: clawR.y - Math.floor(px * 0.5) },
+      ];
+      ctx.save();
+      for (const b of beams) {
+        ctx.strokeStyle = 'rgba(239, 68, 68, 0.72)';
+        ctx.lineWidth = Math.max(5, px * 2.2);
+        ctx.beginPath();
+        ctx.moveTo(b.x, b.y);
+        ctx.lineTo(tx, ty);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = Math.max(2, Math.round(px * 0.85));
+        ctx.beginPath();
+        ctx.moveTo(b.x, b.y);
+        ctx.lineTo(tx, ty);
+        ctx.stroke();
+      }
+      // Blazing impact fireball where the two lasers converge!
+      const glowR = Math.max(6, Math.round(px * (2.6 + Math.sin(this.fxTime * 30) * 0.5)));
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.65)';
+      ctx.fillRect(tx - glowR, ty - glowR, glowR * 2, glowR * 2);
+      const coreR = Math.max(3, Math.floor(glowR * 0.55));
+      ctx.fillStyle = '#fef08a';
+      ctx.fillRect(tx - coreR, ty - coreR, coreR * 2, coreR * 2);
+      ctx.restore();
+    }
+  }
+
+  private drawInfinityCoinOverlay(ctx: CanvasRenderingContext2D): void {
+    const t = Math.max(0, Math.min(1, this.coinFlashTimer / 1.45));
+    const cx = Math.round(this.viewW / 2);
+    const cy = Math.round(this.viewH * 0.42);
+    const spinScaleX = Math.max(0.14, Math.abs(Math.cos((1 - t) * Math.PI * 5)));
+    const r = Math.round(34 * (0.85 + (1 - t) * 0.35));
+
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, t * 1.6);
+    ctx.translate(cx, cy);
+    ctx.scale(spinScaleX, 1);
+
+    // Outer dark pixel coin frame
+    ctx.fillStyle = '#1c1917';
+    ctx.fillRect(-r - 4, -r - 4, (r + 4) * 2, (r + 4) * 2);
+    // Golden rim
+    ctx.fillStyle = '#f59e0b';
+    ctx.fillRect(-r, -r, r * 2, r * 2);
+    // Bright gold face
+    const inner = Math.round(r * 0.76);
+    ctx.fillStyle = '#fde047';
+    ctx.fillRect(-inner, -inner, inner * 2, inner * 2);
+    // Crisp dark emblem (half-moon / infinity balance mark)
+    ctx.fillStyle = '#92400e';
+    ctx.fillRect(-Math.round(r * 0.32), -Math.round(r * 0.42), Math.round(r * 0.64), Math.round(r * 0.84));
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(-Math.round(r * 0.16), -Math.round(r * 0.24), Math.round(r * 0.32), Math.round(r * 0.48));
+    ctx.restore();
   }
 }

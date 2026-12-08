@@ -1,25 +1,32 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Eye } from 'lucide-react';
 import { BottomToolbar } from './components/BottomToolbar';
 import { InspectorCard } from './components/InspectorCard';
 import { Minimap } from './components/Minimap';
 import { TitleOverlay } from './components/TitleOverlay';
-import { TopHud } from './components/TopHud';
+import { TopHud, TopPopoverId } from './components/TopHud';
+import { NewWorldPopover, SaveLoadPopover } from './components/TopPopovers';
 import { WorldChronicle } from './components/WorldChronicle';
+import { WorldLawsPopover } from './components/WorldLawsPopover';
 import { soundEngine } from './engine/sound';
 import {
+  BIOME_TOOLS,
   BRUSH_SIZES,
   BrushSizeId,
   CIV_TOOLS,
   CREATURE_TOOLS,
+  DEFAULT_WORLD_LAWS,
+  DISASTER_TOOLS,
   GamePhase,
   HudSnapshot,
-  NATURE_TOOLS,
+  POWER_TOOLS,
   SimSpeed,
   TERRAIN_TOOLS,
   ToolbarTab,
   ToolId,
   WORLD_SIZE_MAP,
   WorldBannerEvent,
+  WorldLaws,
   WorldPreset,
   WorldSizeId,
 } from './engine/types';
@@ -45,7 +52,14 @@ const INITIAL_HUD: HudSnapshot = {
   inspection: null,
 };
 
-const TAB_ORDER: ToolbarTab[] = ['terrain', 'nature', 'civ', 'creatures'];
+const TAB_ORDER: ToolbarTab[] = [
+  'terrain',
+  'biomes',
+  'civ',
+  'creatures',
+  'powers',
+  'disasters',
+];
 
 const PRESET_NAMES: Record<WorldPreset, string> = {
   continent: 'Continente',
@@ -53,23 +67,46 @@ const PRESET_NAMES: Record<WorldPreset, string> = {
   ring: 'Anillo',
 };
 
+function getToolsForTab(tab: ToolbarTab) {
+  switch (tab) {
+    case 'terrain':
+      return TERRAIN_TOOLS;
+    case 'biomes':
+      return BIOME_TOOLS;
+    case 'civ':
+      return CIV_TOOLS;
+    case 'creatures':
+      return CREATURE_TOOLS;
+    case 'powers':
+      return POWER_TOOLS;
+    case 'disasters':
+      return DISASTER_TOOLS;
+  }
+}
+
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<WorldEngine | null>(null);
   const bannerTimerRef = useRef<number | null>(null);
   const chronicleRef = useRef<ChronicleEntry[]>([]);
+  const activePopoverRef = useRef<TopPopoverId>('none');
   const localLogIdRef = useRef(100000);
 
   const [phase, setPhase] = useState<GamePhase>('TITLE');
   const [preset, setPreset] = useState<WorldPreset>('continent');
   const [worldSize, setWorldSize] = useState<WorldSizeId>('normal');
-  const [activeTab, setActiveTab] = useState<ToolbarTab>('terrain');
+  const [activeTab, setActiveTab] = useState<ToolbarTab>('biomes');
   const [activeTool, setActiveTool] = useState<ToolId>('grass');
   const [activeBrushSize, setActiveBrushSize] = useState<BrushSizeId>('medium');
   const [speed, setSpeed] = useState<SimSpeed>(1);
   const [muted, setMuted] = useState(false);
   const [showBorders, setShowBorders] = useState(true);
   const [showClouds, setShowClouds] = useState(true);
+  const [activePopover, setActivePopover] = useState<TopPopoverId>('none');
+  const [bottomBarMinimized, setBottomBarMinimized] = useState(false);
+  const [cinemaMode, setCinemaMode] = useState(false);
+  const [unreadChronicleCount, setUnreadChronicleCount] = useState(0);
+  const [worldLaws, setWorldLaws] = useState<WorldLaws>(() => ({ ...DEFAULT_WORLD_LAWS }));
   const [hasSave, setHasSave] = useState(() => hasSavedWorld());
   const [bannerEvent, setBannerEvent] = useState<WorldBannerEvent | null>(null);
   const [chronicle, setChronicle] = useState<ChronicleEntry[]>([
@@ -80,40 +117,68 @@ export default function App() {
       accent: '#63b33b',
     },
   ]);
-  const [cursorMode, setCursorMode] = useState<'paint' | 'grab' | 'grabbing' | 'inspect'>('paint');
+  const [cursorMode, setCursorMode] = useState<'paint' | 'grab' | 'grabbing' | 'inspect'>(
+    'paint'
+  );
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
 
   useEffect(() => {
     chronicleRef.current = chronicle;
   }, [chronicle]);
 
+  useEffect(() => {
+    activePopoverRef.current = activePopover;
+  }, [activePopover]);
+
   const showTransientBanner = useCallback((evt: WorldBannerEvent) => {
     setBannerEvent(evt);
     if (bannerTimerRef.current !== null) {
       window.clearTimeout(bannerTimerRef.current);
     }
+    const durationMs = evt.isDisaster ? 6200 : 3600;
     bannerTimerRef.current = window.setTimeout(() => {
       setBannerEvent((prev) => (prev?.id === evt.id ? null : prev));
-    }, 3400);
+    }, durationMs);
   }, []);
 
-  const handleWorldEvent = useCallback(
-    (evt: WorldBannerEvent) => {
-      showTransientBanner(evt);
-      setChronicle((prev) => {
-        const entry: ChronicleEntry = {
-          id: evt.id,
-          year: evt.year,
-          text: evt.text,
-          accent: evt.accent,
-        };
-        return [entry, ...prev].slice(0, 45);
-      });
+  const handleHudSnapshot = useCallback(
+    (snapshot: HudSnapshot) => {
+      setHud(snapshot);
+      const events = snapshot.newEvents;
+      if (events && events.length > 0) {
+        const latestDisaster = [...events].reverse().find((ev) => ev.isDisaster);
+        const bannerTarget = latestDisaster ?? events[events.length - 1];
+        showTransientBanner(bannerTarget);
+
+        setChronicle((prev) => {
+          const fresh: ChronicleEntry[] = events
+            .slice()
+            .reverse()
+            .map((evt) => ({
+              id: evt.id,
+              year: evt.year,
+              text: evt.text,
+              accent: evt.accent,
+              x: evt.x,
+              y: evt.y,
+              isDisaster: evt.isDisaster,
+            }));
+          return [...fresh, ...prev].slice(0, 45);
+        });
+
+        if (activePopoverRef.current !== 'chronicle') {
+          setUnreadChronicleCount((c) => Math.min(99, c + events.length));
+        }
+      }
     },
     [showTransientBanner]
   );
 
-  // Mount isolated 60fps canvas engine once
+  const handleCanvasPointerDown = useCallback(() => {
+    setActivePopover((prev) => (prev === 'none' ? prev : 'none'));
+  }, []);
+
+  // Mount isolated 60fps canvas engine once; React HUD syncs at <= 2 Hz (every 500ms)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -122,9 +187,9 @@ export default function App() {
       canvas,
       'continent',
       'normal',
-      (snapshot) => setHud(snapshot),
+      handleHudSnapshot,
       (mode) => setCursorMode(mode),
-      handleWorldEvent
+      handleCanvasPointerDown
     );
     engineRef.current = engine;
 
@@ -135,7 +200,7 @@ export default function App() {
       engine.destroy();
       engineRef.current = null;
     };
-  }, [handleWorldEvent]);
+  }, [handleHudSnapshot, handleCanvasPointerDown]);
 
   const handleStartGame = useCallback(() => {
     soundEngine.playUiClick(580);
@@ -150,18 +215,21 @@ export default function App() {
   }, []);
 
   const handleSelectTab = useCallback((tab: ToolbarTab) => {
-    soundEngine.playUiClick(
-      tab === 'creatures' ? 640 : tab === 'civ' ? 600 : tab === 'nature' ? 540 : 450
-    );
-    setActiveTab(tab);
-    const defaultTool =
-      tab === 'terrain'
-        ? TERRAIN_TOOLS[3].id
-        : tab === 'nature'
-        ? NATURE_TOOLS[0].id
+    const pitch =
+      tab === 'disasters'
+        ? 520
+        : tab === 'powers'
+        ? 620
+        : tab === 'creatures'
+        ? 640
         : tab === 'civ'
-        ? CIV_TOOLS[0].id
-        : CREATURE_TOOLS[0].id;
+        ? 590
+        : tab === 'biomes'
+        ? 500
+        : 450;
+    soundEngine.playUiClick(pitch);
+    setActiveTab(tab);
+    const defaultTool = getToolsForTab(tab)[0].id;
     setActiveTool(defaultTool);
     engineRef.current?.setTool(defaultTool);
   }, []);
@@ -178,12 +246,39 @@ export default function App() {
     engineRef.current?.setSpeed(nextSpeed);
   }, []);
 
+  const handleTogglePopover = useCallback((popover: Exclude<TopPopoverId, 'none'>) => {
+    soundEngine.playUiClick(550);
+    setActivePopover((prev) => {
+      const next = prev === popover ? 'none' : popover;
+      if (next === 'chronicle') {
+        setUnreadChronicleCount(0);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleClosePopover = useCallback(() => {
+    setActivePopover('none');
+  }, []);
+
+  const handleToggleCinemaMode = useCallback(() => {
+    soundEngine.playUiClick(520);
+    setActivePopover('none');
+    setCinemaMode((prev) => !prev);
+  }, []);
+
+  const handleToggleBottomMinimized = useCallback(() => {
+    soundEngine.playUiClick(460);
+    setBottomBarMinimized((prev) => !prev);
+  }, []);
+
   const handleGenerateWorld = useCallback(
     (nextPreset: WorldPreset, nextSize?: WorldSizeId) => {
       const sizeToUse = nextSize ?? worldSize;
       setPreset(nextPreset);
       setWorldSize(sizeToUse);
       setBannerEvent(null);
+      setUnreadChronicleCount(0);
       const id = localLogIdRef.current++;
       setChronicle([
         {
@@ -224,6 +319,17 @@ export default function App() {
     });
   }, []);
 
+  const handleChangeWorldLaws = useCallback((next: WorldLaws) => {
+    soundEngine.playUiClick(510);
+    setWorldLaws(next);
+    engineRef.current?.setWorldLaws(next);
+  }, []);
+
+  const handleFocusEvent = useCallback((x: number, y: number, accent: string) => {
+    soundEngine.playUiClick(640);
+    engineRef.current?.focusCameraOnTile(x, y, accent);
+  }, []);
+
   const handleSaveWorld = useCallback(() => {
     const ok = engineRef.current?.saveToLocalStorage(chronicleRef.current);
     if (ok) {
@@ -249,6 +355,8 @@ export default function App() {
     if (loaded) {
       setPreset(loaded.preset);
       setWorldSize(loaded.sizeId);
+      setWorldLaws(loaded.worldLaws);
+      setUnreadChronicleCount(0);
       if (loaded.chronicle.length > 0) {
         setChronicle(loaded.chronicle);
       }
@@ -289,16 +397,6 @@ export default function App() {
     engineRef.current?.fitCameraToWorld(false);
   }, []);
 
-  const handleZoomIn = useCallback(() => {
-    soundEngine.playUiClick(540);
-    engineRef.current?.zoomByStep(1.3);
-  }, []);
-
-  const handleZoomOut = useCallback(() => {
-    soundEngine.playUiClick(380);
-    engineRef.current?.zoomByStep(1 / 1.3);
-  }, []);
-
   const handleCloseInspector = useCallback(() => {
     soundEngine.playUiClick(360);
     engineRef.current?.clearInspection();
@@ -307,6 +405,11 @@ export default function App() {
   const handleInspectKingdom = useCallback((kingdomId: number) => {
     soundEngine.playUiClick(520);
     engineRef.current?.inspectKingdom(kingdomId);
+  }, []);
+
+  const handleInspectUnit = useCallback((unitId: number) => {
+    soundEngine.playUiClick(560);
+    engineRef.current?.inspectUnit(unitId);
   }, []);
 
   const handleAttachMinimap = useCallback((canvas: HTMLCanvasElement | null) => {
@@ -325,6 +428,23 @@ export default function App() {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
 
+      if (e.code === 'KeyH') {
+        e.preventDefault();
+        handleToggleCinemaMode();
+        return;
+      }
+
+      if (e.code === 'Escape') {
+        if (cinemaMode) {
+          setCinemaMode(false);
+        } else if (activePopover !== 'none') {
+          setActivePopover('none');
+        } else {
+          handleCloseInspector();
+        }
+        return;
+      }
+
       if (e.code === 'Tab') {
         e.preventDefault();
         const nextIdx = (TAB_ORDER.indexOf(activeTab) + 1) % TAB_ORDER.length;
@@ -332,19 +452,7 @@ export default function App() {
         return;
       }
 
-      if (e.code === 'Escape') {
-        handleCloseInspector();
-        return;
-      }
-
-      const activeList =
-        activeTab === 'terrain'
-          ? TERRAIN_TOOLS
-          : activeTab === 'nature'
-          ? NATURE_TOOLS
-          : activeTab === 'civ'
-          ? CIV_TOOLS
-          : CREATURE_TOOLS;
+      const activeList = getToolsForTab(activeTab);
       const toolIdx = Number(e.key) - 1;
       if (toolIdx >= 0 && toolIdx < activeList.length) {
         handleSelectTool(activeList[toolIdx].id);
@@ -359,6 +467,8 @@ export default function App() {
         handleToggleBorders();
       } else if (e.code === 'KeyC') {
         handleToggleClouds();
+      } else if (e.code === 'KeyL') {
+        handleTogglePopover('laws');
       } else if (e.key === '[' || e.key === '-') {
         const curIdx = BRUSH_SIZES.findIndex((b) => b.id === activeBrushSize);
         if (curIdx > 0) handleSelectBrushSize(BRUSH_SIZES[curIdx - 1].id);
@@ -377,12 +487,16 @@ export default function App() {
     activeTab,
     speed,
     activeBrushSize,
+    activePopover,
+    cinemaMode,
     handleSelectTab,
     handleSelectTool,
     handleChangeSpeed,
     handleRecenter,
     handleToggleBorders,
     handleToggleClouds,
+    handleTogglePopover,
+    handleToggleCinemaMode,
     handleSelectBrushSize,
     handleCloseInspector,
   ]);
@@ -400,7 +514,7 @@ export default function App() {
 
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-[#0b192c]">
-      {/* Isolated full-viewport pixel-art Canvas */}
+      {/* Isolated 100% full-viewport pixel-art Canvas */}
       <canvas
         ref={canvasRef}
         className={`pixelated block h-full w-full touch-none ${cursorClass}`}
@@ -414,52 +528,98 @@ export default function App() {
           onSelectSize={handleSelectTitleSize}
           onStart={handleStartGame}
         />
+      ) : cinemaMode ? (
+        /* 100% clean Cinema Mode with a single discrete corner button to restore the HUD */
+        <button
+          type="button"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={handleToggleCinemaMode}
+          title="Mostrar interfaz (H)"
+          aria-label="Mostrar interfaz (H)"
+          className="fixed top-2.5 right-2.5 z-30 flex h-8 w-8 items-center justify-center border-2 border-[#090d14]/80 bg-[#121824]/55 text-[#c8d5e6]/80 hover:bg-[#1a2333]/95 hover:text-[#f8d264] transition-colors cursor-pointer"
+        >
+          <Eye className="h-4 w-4" />
+        </button>
       ) : (
         <>
           <TopHud
             hud={hud}
             speed={speed}
             muted={muted}
-            showBorders={showBorders}
-            showClouds={showClouds}
-            hasSave={hasSave}
+            activePopover={activePopover}
+            unreadChronicleCount={unreadChronicleCount}
             bannerEvent={bannerEvent}
             onChangeSpeed={handleChangeSpeed}
-            onToggleBorders={handleToggleBorders}
-            onToggleClouds={handleToggleClouds}
-            onSaveWorld={handleSaveWorld}
-            onLoadWorld={handleLoadWorld}
-            onScreenshot={handleScreenshot}
+            onTogglePopover={handleTogglePopover}
+            onFocusEvent={handleFocusEvent}
             onToggleMute={handleToggleMute}
-            onRecenter={handleRecenter}
-            onZoomIn={handleZoomIn}
-            onZoomOut={handleZoomOut}
+            onToggleCinemaMode={handleToggleCinemaMode}
           />
-          <WorldChronicle entries={chronicle} />
+
+          {/* Single-active floating popovers anchored to the top bar */}
+          {activePopover === 'new_world' && (
+            <NewWorldPopover
+              currentPreset={preset}
+              currentSize={worldSize}
+              onGenerateWorld={handleGenerateWorld}
+              onClose={handleClosePopover}
+            />
+          )}
+          {activePopover === 'laws' && (
+            <WorldLawsPopover
+              laws={worldLaws}
+              currentYear={hud.year}
+              onChangeLaws={handleChangeWorldLaws}
+              onClose={handleClosePopover}
+            />
+          )}
+          {activePopover === 'chronicle' && (
+            <WorldChronicle
+              entries={chronicle}
+              onFocusEvent={handleFocusEvent}
+              onClose={handleClosePopover}
+            />
+          )}
+          {activePopover === 'save_load' && (
+            <SaveLoadPopover
+              hasSave={hasSave}
+              showBorders={showBorders}
+              showClouds={showClouds}
+              onSaveWorld={handleSaveWorld}
+              onLoadWorld={handleLoadWorld}
+              onScreenshot={handleScreenshot}
+              onToggleBorders={handleToggleBorders}
+              onToggleClouds={handleToggleClouds}
+              onRecenter={handleRecenter}
+              onClose={handleClosePopover}
+            />
+          )}
+
           {hud.inspection && (
             <InspectorCard
               data={hud.inspection}
               onClose={handleCloseInspector}
               onInspectKingdom={handleInspectKingdom}
+              onInspectUnit={handleInspectUnit}
             />
           )}
+
           <Minimap
             worldWidth={hud.worldWidth}
             worldHeight={hud.worldHeight}
-            worldSizeId={hud.worldSizeId}
             onAttachCanvas={handleAttachMinimap}
             onTeleport={handleTeleportMinimap}
           />
+
           <BottomToolbar
             activeTab={activeTab}
             activeTool={activeTool}
             activeBrushSize={activeBrushSize}
-            currentPreset={preset}
-            currentSize={worldSize}
+            minimized={bottomBarMinimized}
             onSelectTab={handleSelectTab}
             onSelectTool={handleSelectTool}
             onSelectBrushSize={handleSelectBrushSize}
-            onGenerateWorld={handleGenerateWorld}
+            onToggleMinimized={handleToggleBottomMinimized}
           />
         </>
       )}

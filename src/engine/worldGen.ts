@@ -216,7 +216,7 @@ export function generateWorld(
       elevation[idx] = Math.round(h * 255);
       variant[idx] = Math.floor(hash2D(x, y, seed + 503) * 256);
 
-      // Classify biomes with crisp WorldBox thresholds
+      // Classify biomes with crisp elevation and moisture thresholds
       let tile: TileType;
       if (h < 0.27) {
         tile = TileType.DEEP_WATER;
@@ -259,6 +259,10 @@ export function generateWorld(
 
   smoothCoastlines(tiles, elevation, width, height);
 
+  if (sizeId !== 'normal') {
+    applyProceduralSpecialBiomes(tiles, elevation, trees, width, height, seed, sizeId, rand);
+  }
+
   return {
     width,
     height,
@@ -268,14 +272,22 @@ export function generateWorld(
     trees,
     fire: new Uint8Array(total),
     lavaTemp: new Uint8Array(total),
+    greyGoo: new Uint8Array(total),
     territory: new Uint8Array(total),
     volcanoes: [],
     kingdoms: [],
+    alliances: [],
     houses: [],
     ports: [],
     boats: [],
     entities: [],
     creatures: [],
+    monoliths: [],
+    tumorCores: [],
+    wonders: [],
+    worldAge: 'hope',
+    ageLocked: false,
+    nextAgeYear: 45 + Math.floor(rand() * 16),
     seed,
     preset,
     sizeId,
@@ -308,13 +320,175 @@ function smoothCoastlines(
   }
 }
 
+/**
+ * Paints organic regional patches of the 5 special biomes (Desert with oases, Swamp,
+ * Enchanted, Corrupt, Infernal) on Large and Titanic worlds so exploration feels rich
+ * while preserving abundant classic grasslands for civilizations.
+ */
+function applyProceduralSpecialBiomes(
+  tiles: Uint8Array,
+  elevation: Uint8Array,
+  trees: Uint8Array,
+  width: number,
+  height: number,
+  seed: number,
+  sizeId: WorldSizeId,
+  rand: () => number
+): void {
+  const biomeWarp = new Noise2D(seed + 887);
+
+  interface BiomePatchPlan {
+    tile: TileType;
+    radius: number;
+    count: number;
+  }
+
+  const isTitanic = sizeId === 'titanic';
+  const plans: BiomePatchPlan[] = [
+    { tile: TileType.DESERT, radius: isTitanic ? 26 : 21, count: isTitanic ? 2 : 1 },
+    { tile: TileType.SWAMP, radius: isTitanic ? 22 : 18, count: isTitanic ? 2 : 1 },
+    { tile: TileType.ENCHANTED, radius: isTitanic ? 21 : 17, count: isTitanic ? 2 : 1 },
+    { tile: TileType.CORRUPT, radius: isTitanic ? 16 : 13, count: isTitanic ? 2 : 1 },
+    { tile: TileType.INFERNAL, radius: isTitanic ? 15 : 12, count: isTitanic ? 2 : 1 },
+  ];
+
+  const placedCenters: Array<{ x: number; y: number; r: number }> = [];
+
+  const canReplaceTile = (t: TileType): boolean =>
+    t === TileType.GRASS || t === TileType.FOREST || t === TileType.SOIL || t === TileType.SAND;
+
+  for (const plan of plans) {
+    for (let c = 0; c < plan.count; c++) {
+      // Find a suitable inland center far enough from existing special biome patches
+      let bestX = -1;
+      let bestY = -1;
+      for (let attempt = 0; attempt < 90; attempt++) {
+        const cx = 14 + Math.floor(rand() * (width - 28));
+        const cy = 14 + Math.floor(rand() * (height - 28));
+        const t = tiles[cy * width + cx] as TileType;
+        if (t !== TileType.GRASS && t !== TileType.FOREST && t !== TileType.SOIL) continue;
+
+        let tooClose = false;
+        for (const p of placedCenters) {
+          const minDist = (p.r + plan.radius) * 0.95;
+          if (Math.hypot(cx - p.x, cy - p.y) < minDist) {
+            tooClose = true;
+            break;
+          }
+        }
+        if (!tooClose) {
+          bestX = cx;
+          bestY = cy;
+          break;
+        }
+      }
+
+      if (bestX < 0) continue;
+      placedCenters.push({ x: bestX, y: bestY, r: plan.radius });
+
+      const r = plan.radius;
+      const x0 = Math.max(2, Math.floor(bestX - r * 1.35));
+      const x1 = Math.min(width - 3, Math.ceil(bestX + r * 1.35));
+      const y0 = Math.max(2, Math.floor(bestY - r * 1.35));
+      const y1 = Math.min(height - 3, Math.ceil(bestY + r * 1.35));
+
+      const desertTiles: Array<{ x: number; y: number }> = [];
+
+      for (let y = y0; y <= y1; y++) {
+        const row = y * width;
+        for (let x = x0; x <= x1; x++) {
+          const idx = row + x;
+          const cur = tiles[idx] as TileType;
+          if (!canReplaceTile(cur)) continue;
+
+          const dx = (x - bestX) / r;
+          const dy = (y - bestY) / (r * 0.92);
+          const dist = Math.sqrt(dx * dx + dy * dy);
+          const n = biomeWarp.fbm(x * 0.085 + c * 11.3, y * 0.085 + plan.tile * 5.7, 3);
+          const threshold = 0.72 + (n - 0.5) * 0.56;
+          if (dist > threshold) continue;
+
+          tiles[idx] = plan.tile;
+          trees[idx] = 0;
+
+          const floraRoll = hash2D(x, y, seed + 1700 + plan.tile * 71);
+          if (plan.tile === TileType.ENCHANTED) {
+            if (floraRoll < 0.34) {
+              trees[idx] = 1 + Math.floor(hash2D(x, y, seed + 1901) * 3);
+            }
+          } else if (plan.tile === TileType.CORRUPT) {
+            if (floraRoll < 0.22) {
+              trees[idx] = 1 + Math.floor(hash2D(x, y, seed + 1933) * 2);
+            }
+          } else if (plan.tile === TileType.INFERNAL) {
+            if (floraRoll < 0.16) {
+              trees[idx] = 1 + Math.floor(hash2D(x, y, seed + 1979) * 2);
+            }
+          } else if (plan.tile === TileType.DESERT) {
+            if (floraRoll < 0.085) {
+              trees[idx] = 1 + Math.floor(hash2D(x, y, seed + 2011) * 2);
+            }
+            if (dist < 0.45) {
+              desertTiles.push({ x, y });
+            }
+          } else if (plan.tile === TileType.SWAMP) {
+            if (floraRoll < 0.24) {
+              trees[idx] = 1 + Math.floor(hash2D(x, y, seed + 2053) * 2);
+            }
+          }
+        }
+      }
+
+      // Carve 1-2 crisp desert oases (small shallow-water pools ringed by palm trees)
+      if (plan.tile === TileType.DESERT && desertTiles.length > 25) {
+        const oasisCount = isTitanic ? 2 : 1;
+        for (let o = 0; o < oasisCount; o++) {
+          const pick = desertTiles[Math.floor(rand() * desertTiles.length)];
+          if (!pick) continue;
+          const ox = pick.x;
+          const oy = pick.y;
+          for (let dy = -3; dy <= 3; dy++) {
+            for (let dx = -3; dx <= 3; dx++) {
+              const nx = ox + dx;
+              const ny = oy + dy;
+              if (nx <= 2 || ny <= 2 || nx >= width - 3 || ny >= height - 3) continue;
+              const nIdx = ny * width + nx;
+              if (tiles[nIdx] !== TileType.DESERT) continue;
+              const d2 = dx * dx + dy * dy;
+              if (d2 <= 2.3) {
+                tiles[nIdx] = TileType.SHALLOW_WATER;
+                elevation[nIdx] = 88;
+                trees[nIdx] = 0;
+              } else if (d2 <= 8.5) {
+                const palmRoll = hash2D(nx, ny, seed + 2207 + o * 37);
+                if (palmRoll < 0.56) {
+                  trees[nIdx] = 3; // Oasis palm tree (harvestable wood!)
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 export function computeWorldStats(world: WorldData): { landPercent: number; treeCount: number } {
   const total = world.width * world.height;
   let land = 0;
   let treeCount = 0;
   for (let i = 0; i < total; i++) {
-    if (world.tiles[i] >= TileType.SAND) land++;
-    if (world.tiles[i] === TileType.FOREST && world.trees[i] > 0) treeCount++;
+    const t = world.tiles[i];
+    if (t >= TileType.SAND) land++;
+    if (
+      world.trees[i] > 0 &&
+      (t === TileType.FOREST ||
+        t === TileType.ENCHANTED ||
+        t === TileType.SWAMP ||
+        (t === TileType.DESERT && world.trees[i] === 3))
+    ) {
+      treeCount++;
+    }
   }
   return {
     landPercent: Math.round((land / total) * 100),

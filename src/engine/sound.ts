@@ -12,6 +12,9 @@ class SoundEngine {
   private lastTornadoWindTime = 0;
   private lastArrowTime = 0;
   private lastForgeTime = 0;
+  private lastMagnetTime = 0;
+  private lastLaserTime = 0;
+  private lastGooTime = 0;
 
   private ensureContext(): AudioContext | null {
     if (this.muted) return null;
@@ -153,6 +156,46 @@ class SoundEngine {
         osc.frequency.exponentialRampToValueAtTime(62 * jitter, now + 0.09);
         gain.gain.setValueAtTime(0.038, now);
         gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.098);
+        break;
+      }
+      case 'biome_enchanted': {
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(587 * jitter, now);
+        osc.frequency.setValueAtTime(880 * jitter, now + 0.028);
+        gain.gain.setValueAtTime(0.03, now);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+        break;
+      }
+      case 'biome_corrupt': {
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(210 * jitter, now);
+        osc.frequency.exponentialRampToValueAtTime(115 * jitter, now + 0.068);
+        gain.gain.setValueAtTime(0.028, now);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+        break;
+      }
+      case 'biome_infernal': {
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(145 * jitter, now);
+        osc.frequency.exponentialRampToValueAtTime(78 * jitter, now + 0.075);
+        gain.gain.setValueAtTime(0.032, now);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.082);
+        break;
+      }
+      case 'biome_desert': {
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(520 * jitter, now);
+        osc.frequency.exponentialRampToValueAtTime(320 * jitter, now + 0.05);
+        gain.gain.setValueAtTime(0.026, now);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.058);
+        break;
+      }
+      case 'biome_swamp': {
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(220 * jitter, now);
+        osc.frequency.exponentialRampToValueAtTime(160 * jitter, now + 0.065);
+        gain.gain.setValueAtTime(0.034, now);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
         break;
       }
       default: {
@@ -772,6 +815,304 @@ class SoundEngine {
     gain.connect(ctx.destination);
     osc.start(now);
     osc.stop(now + 0.12);
+  }
+
+  /** Eerie 8-bit bone rattle arpeggio when a skeleton rises on corrupt soil */
+  public playSkeletonRise(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const notes = [311.13, 392.0, 293.66, 220.0];
+    notes.forEach((f, i) => {
+      const start = ctx.currentTime + i * 0.04;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(f, start);
+      gain.gain.setValueAtTime(0.024, start);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.065);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.07);
+    });
+  }
+
+  /** Deep fiery 8-bit growl when a Demon spawns from Infernal cracks */
+  public playDemonSpawn(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(165, now);
+    osc.frequency.setValueAtTime(125, now + 0.08);
+    osc.frequency.exponentialRampToValueAtTime(56, now + 0.34);
+    gain.gain.setValueAtTime(0.055, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.38);
+
+    this.playFilteredNoise(ctx, 780, 'bandpass', 0.045, 0.22);
+  }
+
+  /** Soft pulsing magnetic levitation hum for Divine Magnet */
+  public playMagnetHum(): void {
+    const nowMs = performance.now();
+    if (nowMs - this.lastMagnetTime < 140) return;
+    this.lastMagnetTime = nowMs;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(240 + Math.random() * 40, now);
+    osc.frequency.exponentialRampToValueAtTime(380, now + 0.11);
+    gain.gain.setValueAtTime(0.028, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.13);
+  }
+
+  /** Quirky purple madness powder crackle */
+  public playMadnessSpark(): void {
+    const nowMs = performance.now();
+    if (nowMs - this.lastBrushTime < 85) return;
+    this.lastBrushTime = nowMs;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    const base = 360 + Math.random() * 240;
+    osc.frequency.setValueAtTime(base, now);
+    osc.frequency.setValueAtTime(base * 0.72, now + 0.03);
+    osc.frequency.setValueAtTime(base * 1.18, now + 0.06);
+    gain.gain.setValueAtTime(0.026, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.095);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.1);
+  }
+
+  /** Radiant golden chime for Blessing & Shield spray */
+  public playBlessingChime(): void {
+    const nowMs = performance.now();
+    if (nowMs - this.lastBrushTime < 110) return;
+    this.lastBrushTime = nowMs;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const notes = [659.25, 987.77];
+    notes.forEach((f, idx) => {
+      const start = now + idx * 0.03;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f * (0.96 + Math.random() * 0.08), start);
+      gain.gain.setValueAtTime(0.034, start);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.13);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.14);
+    });
+  }
+
+  /** Dramatic metallic chime + cosmic snap for Balanza del Destino */
+  public playDestinyScale(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const ring = ctx.createOscillator();
+    const ringGain = ctx.createGain();
+    ring.type = 'triangle';
+    ring.frequency.setValueAtTime(1318.5, now);
+    ring.frequency.setValueAtTime(1760, now + 0.08);
+    ringGain.gain.setValueAtTime(0.09, now);
+    ringGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.55);
+    ring.connect(ringGain);
+    ringGain.connect(ctx.destination);
+    ring.start(now);
+    ring.stop(now + 0.58);
+
+    const sub = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(150, now + 0.12);
+    sub.frequency.exponentialRampToValueAtTime(28, now + 0.72);
+    subGain.gain.setValueAtTime(0.16, now + 0.12);
+    subGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.76);
+    sub.connect(subGain);
+    subGain.connect(ctx.destination);
+    sub.start(now + 0.12);
+    sub.stop(now + 0.78);
+
+    this.playFilteredNoise(ctx, 2200, 'bandpass', 0.08, 0.24);
+  }
+
+  /** Sci-fi 8-bit green UFO laser beam */
+  public playUfoLaser(): void {
+    const nowMs = performance.now();
+    if (nowMs - this.lastLaserTime < 160) return;
+    this.lastLaserTime = nowMs;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(920, now);
+    osc.frequency.exponentialRampToValueAtTime(260, now + 0.18);
+    gain.gain.setValueAtTime(0.036, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.19);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.2);
+  }
+
+  /** Colossal Titán de Magma awakening roar */
+  public playMagmaTitanRoar(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(125, now);
+    osc.frequency.exponentialRampToValueAtTime(38, now + 0.62);
+    gain.gain.setValueAtTime(0.11, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.65);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.68);
+    this.playFilteredNoise(ctx, 420, 'lowpass', 0.12, 0.45);
+  }
+
+  /** Heavy molten lava beam rumble while firing Titán de Magma rays */
+  public playMagmaTitanLaser(): void {
+    const nowMs = performance.now();
+    if (nowMs - this.lastLaserTime < 95) return;
+    this.lastLaserTime = nowMs;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(195 + Math.random() * 35, now);
+    osc.frequency.exponentialRampToValueAtTime(110, now + 0.09);
+    gain.gain.setValueAtTime(0.045, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.1);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.11);
+  }
+
+  /** Mechanical static fizz for Enjambre Nanobot */
+  public playNanobotPulse(): void {
+    const nowMs = performance.now();
+    if (nowMs - this.lastGooTime < 190) return;
+    this.lastGooTime = nowMs;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    this.playFilteredNoise(ctx, 1650 + Math.random() * 600, 'bandpass', 0.028, 0.08);
+  }
+
+  /** Crisp arcane cast for White Mage light bolt or Necromancer dark orb */
+  public playMagicCast(kind: 'light' | 'dark'): void {
+    const nowMs = performance.now();
+    if (nowMs - this.lastArrowTime < 120) return;
+    this.lastArrowTime = nowMs;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = kind === 'light' ? 'triangle' : 'sawtooth';
+    osc.frequency.setValueAtTime(kind === 'light' ? 780 : 280, now);
+    osc.frequency.exponentialRampToValueAtTime(kind === 'light' ? 1180 : 120, now + 0.11);
+    gain.gain.setValueAtTime(0.028, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.13);
+  }
+
+  /** Deep resonant crimson hum for Monolith pulse */
+  public playMonolithPulse(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(110, now);
+    osc.frequency.exponentialRampToValueAtTime(220, now + 0.28);
+    osc.frequency.exponentialRampToValueAtTime(82, now + 0.55);
+    gain.gain.setValueAtTime(0.055, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.58);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.6);
+  }
+
+  /** Joyful golden coin clink when a merchant ship completes a trade */
+  public playTradeGold(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const notes = [987.77, 1318.51];
+    notes.forEach((f, idx) => {
+      const start = ctx.currentTime + idx * 0.045;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, start);
+      gain.gain.setValueAtTime(0.032, start);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.16);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.18);
+    });
+  }
+
+  /** Majestic 8-bit fanfare when a Unique World Wonder is completed */
+  public playWonderComplete(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const melody = [
+      { f: 440, t: 0, d: 0.1 },
+      { f: 554.37, t: 0.09, d: 0.1 },
+      { f: 659.25, t: 0.18, d: 0.12 },
+      { f: 880, t: 0.29, d: 0.36 },
+    ];
+    melody.forEach(({ f, t, d }) => {
+      const start = ctx.currentTime + t;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(f, start);
+      gain.gain.setValueAtTime(0.038, start);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + d);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + d + 0.02);
+    });
   }
 
   private playFilteredNoise(

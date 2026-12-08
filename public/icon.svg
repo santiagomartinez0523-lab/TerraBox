@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">
+  <rect width="16" height="16" rx="3" fill="#0b1524" />
+  <!-- Subtle stars -->
+  <rect x="2" y="2" width="1" height="1" fill="#7dd3fc" opacity="0.65" />
+  <rect x="13" y="3" width="1" height="1" fill="#fde047" opacity="0.8" />
+  <rect x="3" y="13" width="1" height="1" fill="#e2e8f0" opacity="0.6" />
+  <!-- Back golden planetary ring -->
+  <rect x="11" y="4" width="2" height="1" fill="#d97706" />
+  <rect x="12" y="5" width="2" height="1" fill="#f59e0b" />
+  <rect x="13" y="6" width="1" height="1" fill="#d97706" />
+  <rect x="2" y="9" width="1" height="1" fill="#d97706" />
+  <rect x="2" y="10" width="2" height="1" fill="#f59e0b" />
+  <rect x="3" y="11" width="2" height="1" fill="#d97706" />
+  <!-- Planet outline -->
+  <rect x="5" y="3" width="6" height="10" fill="#07101c" />
+  <rect x="4" y="4" width="8" height="8" fill="#07101c" />
+  <rect x="3" y="5" width="10" height="6" fill="#07101c" />
+  <!-- Blue ocean sphere -->
+  <rect x="6" y="4" width="4" height="8" fill="#1d6fb8" />
+  <rect x="5" y="5" width="6" height="6" fill="#2589d8" />
+  <rect x="4" y="6" width="8" height="4" fill="#2589d8" />
+  <!-- Ocean highlight & deep shade -->
+  <rect x="5" y="5" width="2" height="1" fill="#60b5f5" />
+  <rect x="7" y="10" width="4" height="1" fill="#164e87" />
+  <rect x="6" y="11" width="4" height="1" fill="#164e87" />
+  <!-- Green pixel continents -->
+  <rect x="6" y="4" width="2" height="1" fill="#4ade80" />
+  <rect x="5" y="5" width="3" height="2" fill="#22c55e" />
+  <rect x="6" y="7" width="1" height="1" fill="#16a34a" />
+  <rect x="9" y="6" width="2" height="2" fill="#4ade80" />
+  <rect x="8" y="8" width="3" height="2" fill="#22c55e" />
+  <rect x="9" y="10" width="1" height="1" fill="#15803d" />
+  <!-- Front golden planetary ring sweeping across planet -->
+  <rect x="2" y="10" width="2" height="1" fill="#f8d264" />
+  <rect x="4" y="9" width="2" height="1" fill="#fde047" />
+  <rect x="6" y="8" width="3" height="1" fill="#f8d264" />
+  <rect x="9" y="7" width="2" height="1" fill="#fde047" />
+  <rect x="11" y="6" width="2" height="1" fill="#f8d264" />
+  <rect x="13" y="5" width="1" height="1" fill="#f59e0b" />
+</svg>

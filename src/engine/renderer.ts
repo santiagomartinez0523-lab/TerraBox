@@ -132,6 +132,78 @@ const PALETTE = {
   ],
   wheatFurrow: packRGBA(154, 112, 42),
   wheatGleam: packRGBA(255, 234, 132),
+
+  // 1. Enchanted biome (turquoise-emerald grass, luminous trees, golden spores)
+  enchantedGrass: [
+    packRGBA(44, 198, 146),
+    packRGBA(36, 212, 168),
+    packRGBA(58, 218, 152),
+    packRGBA(30, 184, 142),
+  ],
+  enchantedTreeBright: packRGBA(110, 245, 224),
+  enchantedTreeMid: packRGBA(45, 212, 191),
+  enchantedTreeDark: packRGBA(16, 158, 146),
+  enchantedTrunk: packRGBA(178, 152, 232),
+  enchantedSpore: packRGBA(253, 224, 71),
+  enchantedSporeSoft: packRGBA(254, 240, 138),
+
+  // 2. Corrupt biome (dark purple earth & dry twisted dead trees)
+  corruptSoil: [
+    packRGBA(72, 34, 96),
+    packRGBA(60, 26, 82),
+    packRGBA(82, 40, 108),
+    packRGBA(50, 22, 70),
+  ],
+  corruptSpeck: packRGBA(38, 16, 56),
+  corruptDeadWood: packRGBA(48, 36, 60),
+  corruptDeadBranch: packRGBA(74, 54, 92),
+  corruptWisp: packRGBA(136, 78, 184),
+
+  // 3. Infernal biome (charcoal/crimson earth with warm glowing magma cracks)
+  infernalSoil: [
+    packRGBA(74, 28, 27),
+    packRGBA(60, 22, 24),
+    packRGBA(88, 34, 29),
+    packRGBA(46, 18, 20),
+  ],
+  infernalRock: packRGBA(36, 17, 20),
+  infernalCrackRed: packRGBA(214, 48, 32),
+  infernalCrackOrange: packRGBA(249, 115, 22),
+  infernalCrackGold: packRGBA(253, 216, 74),
+
+  // 4. Desert biome (warm ochre sand, cacti, and oasis palms)
+  desertSand: [
+    packRGBA(230, 185, 92),
+    packRGBA(220, 170, 78),
+    packRGBA(238, 198, 110),
+    packRGBA(208, 158, 68),
+  ],
+  desertDuneShade: packRGBA(190, 140, 56),
+  cactusDark: packRGBA(46, 116, 44),
+  cactusBright: packRGBA(82, 168, 72),
+  palmTrunk: packRGBA(126, 84, 48),
+  palmFrondDark: packRGBA(44, 134, 52),
+  palmFrondBright: packRGBA(88, 186, 78),
+
+  // 5. Swamp biome (dark mossy green earth, muddy puddles, dark cypress)
+  swampGround: [
+    packRGBA(60, 90, 48),
+    packRGBA(50, 76, 40),
+    packRGBA(70, 102, 56),
+    packRGBA(44, 68, 36),
+  ],
+  swampMud: packRGBA(82, 64, 44),
+  swampPuddle: packRGBA(58, 96, 80),
+  swampPuddleGlint: packRGBA(94, 134, 116),
+  swampCypressDark: packRGBA(30, 62, 38),
+  swampCypressMid: packRGBA(44, 86, 50),
+  swampTrunk: packRGBA(72, 54, 38),
+
+  // Grey Goo metallic nanobot swarm
+  gooDark: packRGBA(58, 66, 78),
+  gooMid: packRGBA(118, 128, 144),
+  gooLight: packRGBA(178, 188, 202),
+  gooGlint: packRGBA(232, 240, 250),
 };
 
 export type ParticleKind =
@@ -450,6 +522,125 @@ export class WorldPixelRenderer {
             miniColor = PALETTE.wheat[1];
             break;
           }
+
+          case TileType.ENCHANTED: {
+            const g = PALETTE.enchantedGrass[v & 3];
+            const g2 = PALETTE.enchantedGrass[(v + 1) & 3];
+            const stage = trees[idx];
+            if (stage > 0) {
+              cTL = PALETTE.enchantedTreeBright;
+              cTR = stage === 3 ? PALETTE.enchantedSpore : PALETTE.enchantedTreeMid;
+              cBL = stage === 1 ? g : PALETTE.enchantedTreeDark;
+              cBR = PALETTE.enchantedTrunk;
+              miniColor = PALETTE.enchantedTreeMid;
+            } else {
+              cTL = g;
+              cTR = v & 4 ? g2 : g;
+              cBL = v & 8 ? g2 : g;
+              cBR = (v & 31) === 7 ? PALETTE.enchantedSporeSoft : g;
+              miniColor = PALETTE.enchantedGrass[1];
+            }
+            break;
+          }
+
+          case TileType.CORRUPT: {
+            const s = PALETTE.corruptSoil[v & 3];
+            const stage = trees[idx];
+            if (stage > 0) {
+              cTL = PALETTE.corruptDeadBranch;
+              cTR = stage === 2 ? PALETTE.corruptWisp : PALETTE.corruptDeadWood;
+              cBL = s;
+              cBR = PALETTE.corruptDeadWood;
+              miniColor = PALETTE.corruptDeadBranch;
+            } else {
+              cTL = (v & 7) === 0 ? PALETTE.corruptSpeck : s;
+              cTR = s;
+              cBL = PALETTE.corruptSoil[(v + 1) & 3];
+              cBR = (v & 15) === 5 ? PALETTE.corruptWisp : s;
+              miniColor = PALETTE.corruptSoil[0];
+            }
+            break;
+          }
+
+          case TileType.INFERNAL: {
+            const c = PALETTE.infernalSoil[v & 3];
+            const stage = trees[idx];
+            const hasCrack = stage > 0 || (v & 15) === 3 || (v & 15) === 11;
+            if (stage === 2) {
+              cTL = PALETTE.infernalRock;
+              cTR = PALETTE.infernalCrackOrange;
+              cBL = PALETTE.infernalCrackRed;
+              cBR = PALETTE.infernalRock;
+              miniColor = PALETTE.infernalCrackOrange;
+            } else if (hasCrack) {
+              cTL = PALETTE.infernalRock;
+              cTR = PALETTE.infernalCrackRed;
+              cBL = c;
+              cBR = (v & 3) === 0 ? PALETTE.infernalCrackOrange : PALETTE.infernalCrackRed;
+              miniColor = PALETTE.infernalCrackRed;
+            } else {
+              cTL = (v & 5) === 0 ? PALETTE.infernalRock : c;
+              cTR = c;
+              cBL = PALETTE.infernalSoil[(v + 2) & 3];
+              cBR = (v & 9) === 1 ? PALETTE.infernalRock : c;
+              miniColor = PALETTE.infernalSoil[0];
+            }
+            break;
+          }
+
+          case TileType.DESERT: {
+            const d = PALETTE.desertSand[v & 3];
+            const stage = trees[idx];
+            if (stage === 3) {
+              // Oasis palm tree
+              cTL = PALETTE.palmFrondBright;
+              cTR = PALETTE.palmFrondDark;
+              cBL = d;
+              cBR = PALETTE.palmTrunk;
+              miniColor = PALETTE.palmFrondDark;
+            } else if (stage > 0) {
+              // Desert pixel cactus
+              cTL = PALETTE.cactusBright;
+              cTR = stage === 2 ? PALETTE.cactusDark : d;
+              cBL = PALETTE.cactusDark;
+              cBR = d;
+              miniColor = PALETTE.cactusDark;
+            } else {
+              cTL = d;
+              cTR = (v & 12) === 0 ? PALETTE.desertDuneShade : PALETTE.desertSand[(v + 1) & 3];
+              cBL = (v & 16) ? PALETTE.desertDuneShade : d;
+              cBR = d;
+              miniColor = PALETTE.desertSand[0];
+            }
+            break;
+          }
+
+          case TileType.SWAMP: {
+            const g = PALETTE.swampGround[v & 3];
+            const stage = trees[idx];
+            if (stage > 0) {
+              // Dark mossy swamp cypress
+              cTL = PALETTE.swampCypressMid;
+              cTR = PALETTE.swampCypressDark;
+              cBL = PALETTE.swampMud;
+              cBR = PALETTE.swampTrunk;
+              miniColor = PALETTE.swampCypressDark;
+            } else if ((v & 7) <= 2) {
+              // Muddy swamp puddle
+              cTL = PALETTE.swampMud;
+              cTR = PALETTE.swampPuddle;
+              cBL = PALETTE.swampPuddle;
+              cBR = (v & 16) ? PALETTE.swampPuddleGlint : PALETTE.swampMud;
+              miniColor = PALETTE.swampPuddle;
+            } else {
+              cTL = g;
+              cTR = PALETTE.swampGround[(v + 1) & 3];
+              cBL = (v & 15) === 6 ? PALETTE.swampMud : g;
+              cBR = g;
+              miniColor = PALETTE.swampGround[0];
+            }
+            break;
+          }
         }
 
         base[py0 + px] = cTL;
@@ -463,7 +654,7 @@ export class WorldPixelRenderer {
         frame[py1 + px] = cBL;
         frame[py1 + px + 1] = cBR;
 
-        mini[idx] = miniColor;
+        mini[idx] = world.greyGoo && world.greyGoo[idx] > 0 ? PALETTE.gooLight : miniColor;
       }
     }
 
@@ -516,7 +707,7 @@ export class WorldPixelRenderer {
 
     const frame = this.framePixels;
     const base = this.basePixels;
-    const { tiles, variant, fire, lavaTemp } = world;
+    const { tiles, variant, fire, lavaTemp, greyGoo } = world;
     const shore = this.shorelineMask;
     const pw = this.pixelW;
 
@@ -542,6 +733,7 @@ export class WorldPixelRenderer {
         const idx = row + x;
         const tile = tiles[idx];
         const f = fire[idx];
+        const g = greyGoo ? greyGoo[idx] : 0;
 
         if (
           tile !== TileType.DEEP_WATER &&
@@ -549,7 +741,10 @@ export class WorldPixelRenderer {
           tile !== TileType.LAVA &&
           tile !== TileType.WASTELAND &&
           tile !== TileType.WHEAT &&
-          f === 0
+          tile !== TileType.ENCHANTED &&
+          tile !== TileType.INFERNAL &&
+          f === 0 &&
+          g === 0
         ) {
           continue;
         }
@@ -630,6 +825,25 @@ export class WorldPixelRenderer {
           } else if (sway === 1) {
             frame[py0 + px + 1] = PALETTE.wheatGleam;
           }
+        } else if (tile === TileType.ENCHANTED) {
+          // Shimmering golden spore twinkle on Enchanted grass & luminous trees
+          const glint = (x * 43 + y * 89 + glintTick * 23 + v) & 95;
+          if (glint === 0) {
+            frame[py0 + px] = PALETTE.enchantedSpore;
+          } else if (glint === 19) {
+            frame[py1 + px + 1] = PALETTE.enchantedSporeSoft;
+          }
+        } else if (tile === TileType.INFERNAL) {
+          // Warm pulsing magma cracks beneath charcoal crust
+          const hasCrack = world.trees[idx] > 0 || (v & 15) === 3 || (v & 15) === 11;
+          if (hasCrack) {
+            const pulse = (x * 19 + y * 37 + lavaTick * 11 + v) & 15;
+            if (pulse < 3) {
+              frame[py0 + px + 1] = PALETTE.infernalCrackGold;
+            } else if (pulse < 8) {
+              frame[py0 + px + 1] = PALETTE.infernalCrackOrange;
+            }
+          }
         }
 
         if (f > 0) {
@@ -644,6 +858,14 @@ export class WorldPixelRenderer {
             frame[py0 + px + 1] = PALETTE.fireRed;
             frame[py1 + px] = flick > 4 ? PALETTE.fireOrange : PALETTE.fireRed;
           }
+        }
+
+        if (g > 0) {
+          const swarm = (x * 37 + y * 73 + fireTick * 13 + v) & 7;
+          frame[py0 + px] = swarm === 0 ? PALETTE.gooGlint : swarm < 4 ? PALETTE.gooLight : PALETTE.gooMid;
+          frame[py0 + px + 1] = swarm === 5 ? PALETTE.gooDark : PALETTE.gooMid;
+          frame[py1 + px] = swarm === 2 ? PALETTE.gooDark : PALETTE.gooMid;
+          frame[py1 + px + 1] = swarm === 7 ? PALETTE.gooGlint : swarm > 3 ? PALETTE.gooLight : PALETTE.gooDark;
         }
       }
     }

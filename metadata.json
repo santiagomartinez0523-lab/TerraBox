@@ -1,6 +1,6 @@
 {
   "name": "TerraBox",
-  "description": "Minijuego sandbox 2D en pixel art al estilo WorldBox con generación procedural de continentes, agua animada, cámara fluida y herramientas de terraformación.",
+  "description": "EonTerra: simulador sandbox 2D en pixel art con generación procedural de continentes, civilizaciones, eras cósmicas y herramientas de creación.",
   "requestFramePermissions": [],
   "majorCapabilities": []
 }
