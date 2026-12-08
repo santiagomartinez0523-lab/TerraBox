@@ -1,0 +1,606 @@
+import React from 'react';
+import { ToolId, WorldPreset } from '../engine/types';
+
+interface IconProps {
+  className?: string;
+}
+
+export function ToolPixelIcon({ tool, className = 'w-7 h-7' }: { tool: ToolId; className?: string }) {
+  switch (tool) {
+    case 'deep_water':
+      return (
+        <svg viewBox="0 0 16 16" className={className} shapeRendering="crispEdges" aria-hidden="true">
+          <rect width="16" height="16" fill="#154078" />
+          <rect x="0" y="0" width="16" height="14" fill="#1b5296" />
+          <rect x="2" y="3" width="4" height="1" fill="#3d86cf" />
+          <rect x="9" y="5" width="5" height="1" fill="#3d86cf" />
+          <rect x="3" y="8" width="6" height="1" fill="#5da6e8" />
+          <rect x="11" y="10" width="3" height="1" fill="#3d86cf" />
+          <rect x="2" y="12" width="4" height="1" fill="#2a6cb8" />
+          <rect x="7" y="13" width="5" height="1" fill="#123666" />
+        </svg>
+      );
+
+    case 'shallow_water':
+      return (
+        <svg viewBox="0 0 16 16" className={className} shapeRendering="crispEdges" aria-hidden="true">
+          <rect width="16" height="16" fill="#2b7cb8" />
+          <rect x="0" y="0" width="16" height="13" fill="#3b9ad6" />
+          <rect x="2" y="2" width="5" height="1" fill="#8ad8fa" />
+          <rect x="10" y="4" width="4" height="1" fill="#d8f4ff" />
+          <rect x="4" y="7" width="6" height="1" fill="#8ad8fa" />
+          <rect x="1" y="10" width="4" height="1" fill="#d8f4ff" />
+          <rect x="8" y="11" width="5" height="1" fill="#6cc4f0" />
+          <rect x="0" y="13" width="16" height="3" fill="#256ca3" />
+        </svg>
+      );
+
+    case 'sand':
+      return (
+        <svg viewBox="0 0 16 16" className={className} shapeRendering="crispEdges" aria-hidden="true">
+          <rect width="16" height="16" fill="#c7a454" />
+          <rect x="0" y="2" width="16" height="12" fill="#e6ca7a" />
+          <rect x="1" y="1" width="6" height="2" fill="#f2dc96" />
+          <rect x="9" y="2" width="5" height="1" fill="#f2dc96" />
+          <rect x="3" y="5" width="2" height="1" fill="#d1b060" />
+          <rect x="11" y="6" width="2" height="1" fill="#f7e7b0" />
+          <rect x="6" y="8" width="3" height="1" fill="#d1b060" />
+          <rect x="2" y="11" width="3" height="1" fill="#bfa052" />
+          <rect x="10" y="11" width="4" height="1" fill="#d1b060" />
+          <rect x="0" y="13" width="16" height="3" fill="#b89444" />
+        </svg>
+      );
+
+    case 'grass':
+      return (
+        <svg viewBox="0 0 16 16" className={className} shapeRendering="crispEdges" aria-hidden="true">
+          <rect width="16" height="16" fill="#7a5332" />
+          <rect x="0" y="10" width="16" height="6" fill="#8f633d" />
+          <rect x="2" y="12" width="2" height="1" fill="#6b472a" />
+          <rect x="10" y="13" width="3" height="1" fill="#6b472a" />
+          <rect x="0" y="2" width="16" height="9" fill="#5aa836" />
+          <rect x="0" y="2" width="16" height="3" fill="#76c449" />
+          <rect x="2" y="9" width="2" height="2" fill="#5aa836" />
+          <rect x="7" y="10" width="3" height="2" fill="#498c2b" />
+          <rect x="12" y="9" width="2" height="2" fill="#5aa836" />
+          <rect x="3" y="4" width="1" height="2" fill="#92db5c" />
+          <rect x="11" y="5" width="1" height="1" fill="#f5dc58" />
+          <rect x="6" y="6" width="1" height="1" fill="#498c2b" />
+        </svg>
+      );
+
+    case 'mountain':
+      return (
+        <svg viewBox="0 0 16 16" className={className} shapeRendering="crispEdges" aria-hidden="true">
+          <rect width="16" height="16" fill="#182436" />
+          {/* Mountain silhouette */}
+          <rect x="7" y="2" width="2" height="2" fill="#f0f7fc" />
+          <rect x="6" y="4" width="4" height="2" fill="#e1eef7" />
+          <rect x="5" y="6" width="6" height="1" fill="#c7d8e8" />
+          <rect x="4" y="7" width="8" height="2" fill="#85909e" />
+          <rect x="3" y="9" width="10" height="3" fill="#6d7682" />
+          <rect x="1" y="12" width="14" height="4" fill="#59616e" />
+          {/* Left sunlit ridge */}
+          <rect x="5" y="7" width="2" height="2" fill="#a2adb9" />
+          <rect x="4" y="9" width="2" height="3" fill="#8b96a3" />
+          <rect x="2" y="12" width="3" height="4" fill="#737d8a" />
+          {/* Right shadow facet */}
+          <rect x="10" y="9" width="3" height="3" fill="#4f5763" />
+          <rect x="11" y="12" width="4" height="4" fill="#434a54" />
+        </svg>
+      );
+
+    case 'forest':
+      return (
+        <svg viewBox="0 0 16 16" className={className} shapeRendering="crispEdges" aria-hidden="true">
+          <rect width="16" height="16" fill="#3a7a2c" />
+          <rect x="0" y="12" width="16" height="4" fill="#4e9434" />
+          {/* Left small pine */}
+          <rect x="3" y="5" width="2" height="2" fill="#2e7d3c" />
+          <rect x="2" y="7" width="4" height="3" fill="#21612e" />
+          <rect x="3" y="10" width="2" height="3" fill="#694326" />
+          {/* Right hero oak/pine */}
+          <rect x="9" y="2" width="4" height="2" fill="#49ad47" />
+          <rect x="7" y="4" width="7" height="3" fill="#328c39" />
+          <rect x="8" y="7" width="6" height="3" fill="#22692c" />
+          <rect x="10" y="10" width="2" height="4" fill="#694326" />
+          <rect x="9" y="3" width="2" height="1" fill="#6ed160" />
+        </svg>
+      );
+
+    case 'rain':
+      return (
+        <svg viewBox="0 0 16 16" className={className} shapeRendering="crispEdges" aria-hidden="true">
+          <rect width="16" height="16" fill="#172a42" />
+          {/* Rain cloud */}
+          <rect x="4" y="2" width="6" height="2" fill="#d2e4f5" />
+          <rect x="2" y="4" width="11" height="3" fill="#a8c4de" />
+          <rect x="3" y="3" width="8" height="2" fill="#e6f2fc" />
+          <rect x="2" y="6" width="11" height="1" fill="#7d9cb8" />
+          {/* Crisp falling raindrops */}
+          <rect x="3" y="9" width="1" height="3" fill="#6fd2ff" />
+          <rect x="6" y="10" width="1" height="3" fill="#b8ebff" />
+          <rect x="9" y="8" width="1" height="3" fill="#6fd2ff" />
+          <rect x="12" y="10" width="1" height="3" fill="#8ee0ff" />
+          <rect x="5" y="13" width="1" height="2" fill="#49b5f2" />
+          <rect x="10" y="12" width="1" height="3" fill="#6fd2ff" />
+        </svg>
+      );
+
+    case 'fire':
+      return (
+        <svg viewBox="0 0 16 16" className={className} shapeRendering="crispEdges" aria-hidden="true">
+          <rect width="16" height="16" fill="#241315" />
+          {/* Outer crimson flame */}
+          <rect x="7" y="1" width="2" height="2" fill="#ff731d" />
+          <rect x="5" y="3" width="5" height="2" fill="#e8431a" />
+          <rect x="4" y="5" width="8" height="3" fill="#e8431a" />
+          <rect x="3" y="8" width="10" height="5" fill="#d93216" />
+          <rect x="4" y="13" width="8" height="2" fill="#b32412" />
+          {/* Bright orange mid flame */}
+          <rect x="6" y="4" width="3" height="2" fill="#ff9824" />
+          <rect x="5" y="6" width="6" height="5" fill="#ff8c1f" />
+          <rect x="6" y="11" width="4" height="3" fill="#ff731d" />
+          {/* Hot yellow core */}
+          <rect x="7" y="7" width="2" height="2" fill="#fff085" />
+          <rect x="6" y="9" width="4" height="4" fill="#ffd94a" />
+          <rect x="7" y="10" width="2" height="2" fill="#fff9cc" />
+          {/* Rising embers */}
+          <rect x="3" y="3" width="1" height="1" fill="#ffaa2b" />
+          <rect x="12" y="4" width="1" height="1" fill="#ffe066" />
+        </svg>
+      );
+
+    case 'lightning':
+      return (
+        <svg viewBox="0 0 16 16" className={className} shapeRendering="crispEdges" aria-hidden="true">
+          <rect width="16" height="16" fill="#131c30" />
+          {/* Electric cyan glow */}
+          <rect x="8" y="1" width="4" height="3" fill="#46c9f5" />
+          <rect x="6" y="4" width="4" height="3" fill="#46c9f5" />
+          <rect x="4" y="7" width="8" height="3" fill="#46c9f5" />
+          <rect x="6" y="10" width="4" height="3" fill="#46c9f5" />
+          <rect x="4" y="13" width="3" height="2" fill="#46c9f5" />
+          {/* Bright white-yellow core */}
+          <rect x="9" y="1" width="2" height="3" fill="#ffffff" />
+          <rect x="7" y="4" width="2" height="3" fill="#ffffff" />
+          <rect x="5" y="7" width="6" height="2" fill="#fff7a8" />
+          <rect x="7" y="9" width="2" height="3" fill="#ffffff" />
+          <rect x="5" y="12" width="2" height="3" fill="#fff7a8" />
+        </svg>
+      );
+
+    case 'lava':
+      return (
+        <svg viewBox="0 0 16 16" className={className} shapeRendering="crispEdges" aria-hidden="true">
+          <rect width="16" height="16" fill="#9e2214" />
+          <rect x="0" y="0" width="16" height="14" fill="#d93b18" />
+          {/* Molten magma veins */}
+          <rect x="2" y="2" width="5" height="2" fill="#ff841f" />
+          <rect x="3" y="2" width="3" height="1" fill="#ffe169" />
+          <rect x="9" y="4" width="5" height="2" fill="#ff841f" />
+          <rect x="10" y="5" width="3" height="1" fill="#ffe169" />
+          <rect x="1" y="7" width="4" height="2" fill="#701c16" />
+          <rect x="6" y="8" width="6" height="2" fill="#ff9824" />
+          <rect x="7" y="8" width="4" height="1" fill="#fff085" />
+          <rect x="2" y="11" width="5" height="2" fill="#ff731d" />
+          <rect x="10" y="11" width="4" height="2" fill="#701c16" />
+        </svg>
+      );
+
+    case 'volcano':
+      return (
+        <svg viewBox="0 0 16 16" className={className} shapeRendering="crispEdges" aria-hidden="true">
+          <rect width="16" height="16" fill="#1e1724" />
+          {/* Erupting lava sparks */}
+          <rect x="7" y="1" width="2" height="2" fill="#ffe169" />
+          <rect x="5" y="2" width="1" height="2" fill="#ff7a1f" />
+          <rect x="10" y="2" width="1" height="2" fill="#ff7a1f" />
+          <rect x="6" y="4" width="4" height="2" fill="#ff591a" />
+          {/* Volcanic mountain cone */}
+          <rect x="5" y="6" width="6" height="2" fill="#5e5761" />
+          <rect x="4" y="8" width="8" height="3" fill="#4f4952" />
+          <rect x="2" y="11" width="12" height="5" fill="#403b42" />
+          {/* Glowing magma crater & flowing stream */}
+          <rect x="6" y="6" width="4" height="1" fill="#ffd94a" />
+          <rect x="7" y="7" width="2" height="3" fill="#ff6e1a" />
+          <rect x="8" y="10" width="2" height="3" fill="#e83f18" />
+          <rect x="9" y="13" width="2" height="3" fill="#ff8c1f" />
+        </svg>
+      );
+
+    case 'meteor':
+      return (
+        <svg viewBox="0 0 16 16" className={className} shapeRendering="crispEdges" aria-hidden="true">
+          <rect width="16" height="16" fill="#181426" />
+          {/* Diagonal flaming tail */}
+          <rect x="1" y="1" width="3" height="2" fill="#ff5e1a" />
+          <rect x="3" y="2" width="4" height="3" fill="#ff8c1f" />
+          <rect x="4" y="4" width="5" height="4" fill="#ffb833" />
+          <rect x="2" y="5" width="2" height="2" fill="#e8431a" />
+          <rect x="6" y="2" width="2" height="2" fill="#ffe46b" />
+          {/* Blazing meteor head */}
+          <rect x="6" y="6" width="8" height="8" fill="#ff7a1f" />
+          <rect x="7" y="7" width="6" height="6" fill="#ffe066" />
+          <rect x="8" y="8" width="5" height="5" fill="#63403c" />
+          <rect x="9" y="9" width="3" height="3" fill="#422826" />
+          <rect x="9" y="9" width="1" height="1" fill="#8f5d54" />
+        </svg>
+      );
+
+    case 'spawn_human':
+      return (
+        <svg viewBox="0 0 16 16" className={className} shapeRendering="crispEdges" aria-hidden="true">
+          <rect width="16" height="16" fill="#172438" />
+          {/* Hair */}
+          <rect x="5" y="2" width="6" height="2" fill="#704728" />
+          {/* Face */}
+          <rect x="5" y="4" width="6" height="3" fill="#f2c59b" />
+          <rect x="6" y="5" width="1" height="1" fill="#1a1f29" />
+          <rect x="9" y="5" width="1" height="1" fill="#1a1f29" />
+          {/* Royal blue tunic */}
+          <rect x="4" y="7" width="8" height="5" fill="#3b82f6" />
+          <rect x="6" y="7" width="4" height="2" fill="#60a5fa" />
+          <rect x="4" y="10" width="8" height="1" fill="#784f2a" />
+          {/* Boots */}
+          <rect x="5" y="12" width="2" height="3" fill="#3b281c" />
+          <rect x="9" y="12" width="2" height="3" fill="#3b281c" />
+        </svg>
+      );
+
+    case 'spawn_orc':
+      return (
+        <svg viewBox="0 0 16 16" className={className} shapeRendering="crispEdges" aria-hidden="true">
+          <rect width="16" height="16" fill="#1f1c18" />
+          {/* Orc head & brow */}
+          <rect x="4" y="2" width="8" height="5" fill="#689f38" />
+          <rect x="4" y="2" width="8" height="1" fill="#4e7a28" />
+          {/* Glowing amber eyes */}
+          <rect x="5" y="4" width="2" height="1" fill="#ff9f1c" />
+          <rect x="9" y="4" width="2" height="1" fill="#ff9f1c" />
+          {/* Ivory tusks */}
+          <rect x="5" y="6" width="1" height="1" fill="#f4ecd8" />
+          <rect x="10" y="6" width="1" height="1" fill="#f4ecd8" />
+          {/* Broad rugged armor */}
+          <rect x="3" y="7" width="10" height="5" fill="#7c3e26" />
+          <rect x="5" y="8" width="6" height="3" fill="#b83b28" />
+          <rect x="4" y="12" width="3" height="3" fill="#3a2a20" />
+          <rect x="9" y="12" width="3" height="3" fill="#3a2a20" />
+        </svg>
+      );
+
+    case 'spawn_elf':
+      return (
+        <svg viewBox="0 0 16 16" className={className} shapeRendering="crispEdges" aria-hidden="true">
+          <rect width="16" height="16" fill="#142923" />
+          {/* Golden hair & pointed ears */}
+          <rect x="5" y="1" width="6" height="3" fill="#f7d86c" />
+          <rect x="4" y="2" width="1" height="4" fill="#e6c050" />
+          <rect x="11" y="2" width="1" height="4" fill="#e6c050" />
+          <rect x="3" y="4" width="2" height="1" fill="#fde4c8" />
+          <rect x="11" y="4" width="2" height="1" fill="#fde4c8" />
+          {/* Face */}
+          <rect x="5" y="4" width="6" height="3" fill="#fde4c8" />
+          <rect x="6" y="5" width="1" height="1" fill="#10b981" />
+          <rect x="9" y="5" width="1" height="1" fill="#10b981" />
+          {/* Emerald woodland cloak */}
+          <rect x="4" y="7" width="8" height="5" fill="#10b981" />
+          <rect x="6" y="7" width="4" height="4" fill="#34d399" />
+          <rect x="5" y="12" width="2" height="3" fill="#2d5a46" />
+          <rect x="9" y="12" width="2" height="3" fill="#2d5a46" />
+        </svg>
+      );
+
+    case 'provoke_war':
+      return (
+        <svg viewBox="0 0 16 16" className={className} shapeRendering="crispEdges" aria-hidden="true">
+          <rect width="16" height="16" fill="#2b1216" />
+          {/* Crossed steel swords */}
+          <rect x="2" y="2" width="2" height="2" fill="#f8fafc" />
+          <rect x="4" y="4" width="2" height="2" fill="#cbd5e1" />
+          <rect x="6" y="6" width="4" height="4" fill="#ef4444" />
+          <rect x="10" y="10" width="2" height="2" fill="#cbd5e1" />
+          <rect x="12" y="2" width="2" height="2" fill="#f8fafc" />
+          <rect x="10" y="4" width="2" height="2" fill="#cbd5e1" />
+          <rect x="4" y="10" width="2" height="2" fill="#cbd5e1" />
+          {/* Gold hilts */}
+          <rect x="2" y="11" width="3" height="2" fill="#f59e0b" />
+          <rect x="11" y="11" width="3" height="2" fill="#f59e0b" />
+          <rect x="2" y="13" width="2" height="1" fill="#78350f" />
+          <rect x="12" y="13" width="2" height="1" fill="#78350f" />
+          {/* Center spark */}
+          <rect x="7" y="7" width="2" height="2" fill="#fde047" />
+        </svg>
+      );
+
+    case 'make_peace':
+      return (
+        <svg viewBox="0 0 16 16" className={className} shapeRendering="crispEdges" aria-hidden="true">
+          <rect width="16" height="16" fill="#18263b" />
+          {/* Golden halo */}
+          <rect x="6" y="1" width="4" height="1" fill="#fde047" />
+          {/* White dove silhouette */}
+          <rect x="3" y="4" width="4" height="2" fill="#e2e8f0" />
+          <rect x="4" y="6" width="8" height="3" fill="#ffffff" />
+          <rect x="9" y="4" width="4" height="2" fill="#ffffff" />
+          <rect x="11" y="5" width="2" height="2" fill="#f8fafc" />
+          <rect x="13" y="6" width="1" height="1" fill="#f59e0b" />
+          <rect x="3" y="9" width="6" height="2" fill="#cbd5e1" />
+          {/* Olive branch */}
+          <rect x="6" y="12" width="6" height="1" fill="#4ade80" />
+          <rect x="7" y="11" width="2" height="1" fill="#22c55e" />
+          <rect x="10" y="13" width="2" height="1" fill="#22c55e" />
+        </svg>
+      );
+
+    case 'inspect':
+      return (
+        <svg viewBox="0 0 16 16" className={className} shapeRendering="crispEdges" aria-hidden="true">
+          <rect width="16" height="16" fill="#181f33" />
+          {/* Magnifying glass ring */}
+          <rect x="4" y="2" width="5" height="1" fill="#cbd5e1" />
+          <rect x="3" y="3" width="1" height="5" fill="#cbd5e1" />
+          <rect x="9" y="3" width="1" height="5" fill="#cbd5e1" />
+          <rect x="4" y="8" width="5" height="1" fill="#cbd5e1" />
+          {/* Glass lens & glint */}
+          <rect x="4" y="3" width="5" height="5" fill="#38bdf8" />
+          <rect x="5" y="4" width="2" height="2" fill="#e0f2fe" />
+          {/* Handle */}
+          <rect x="9" y="9" width="2" height="2" fill="#94a3b8" />
+          <rect x="11" y="11" width="2" height="2" fill="#b45309" />
+          <rect x="12" y="12" width="2" height="2" fill="#78350f" />
+        </svg>
+      );
+
+    case 'spawn_zombie':
+      return (
+        <svg viewBox="0 0 16 16" className={className} shapeRendering="crispEdges" aria-hidden="true">
+          <rect width="16" height="16" fill="#172119" />
+          {/* Undead greenish head */}
+          <rect x="5" y="2" width="6" height="5" fill="#74b043" />
+          <rect x="5" y="2" width="6" height="1" fill="#52822c" />
+          <rect x="9" y="3" width="2" height="1" fill="#90cc58" />
+          {/* Hollow glowing plague eyes & jaw */}
+          <rect x="6" y="4" width="1" height="1" fill="#1a1f16" />
+          <rect x="9" y="4" width="1" height="1" fill="#ef4444" />
+          <rect x="6" y="6" width="4" height="1" fill="#3b5e22" />
+          {/* Tattered clothes & outstretched zombie arms */}
+          <rect x="2" y="8" width="3" height="2" fill="#74b043" />
+          <rect x="11" y="8" width="3" height="2" fill="#74b043" />
+          <rect x="5" y="7" width="6" height="5" fill="#4f5747" />
+          <rect x="6" y="8" width="4" height="2" fill="#68735d" />
+          <rect x="7" y="10" width="2" height="1" fill="#84cc16" />
+          {/* Shuffling legs */}
+          <rect x="5" y="12" width="2" height="3" fill="#32382f" />
+          <rect x="9" y="12" width="2" height="3" fill="#32382f" />
+        </svg>
+      );
+
+    case 'spawn_dragon':
+      return (
+        <svg viewBox="0 0 16 16" className={className} shapeRendering="crispEdges" aria-hidden="true">
+          <rect width="16" height="16" fill="#241117" />
+          {/* Crimson outstretched wings */}
+          <rect x="1" y="3" width="4" height="2" fill="#991b1b" />
+          <rect x="2" y="5" width="4" height="3" fill="#dc2626" />
+          <rect x="1" y="6" width="2" height="2" fill="#7f1d1d" />
+          <rect x="11" y="3" width="4" height="2" fill="#991b1b" />
+          <rect x="10" y="5" width="4" height="3" fill="#dc2626" />
+          <rect x="13" y="6" width="2" height="2" fill="#7f1d1d" />
+          {/* Horns */}
+          <rect x="5" y="1" width="1" height="2" fill="#fbbf24" />
+          <rect x="10" y="1" width="1" height="2" fill="#fbbf24" />
+          {/* Dragon head & fiery eyes */}
+          <rect x="5" y="3" width="6" height="4" fill="#ef4444" />
+          <rect x="6" y="4" width="1" height="1" fill="#fef08a" />
+          <rect x="9" y="4" width="1" height="1" fill="#fef08a" />
+          {/* Scaled torso & golden chest plates */}
+          <rect x="5" y="7" width="6" height="5" fill="#b91c1c" />
+          <rect x="6" y="7" width="4" height="4" fill="#f59e0b" />
+          <rect x="7" y="8" width="2" height="2" fill="#fde047" />
+          {/* Fire breath sparks below */}
+          <rect x="6" y="12" width="4" height="2" fill="#ff7c1f" />
+          <rect x="7" y="13" width="2" height="2" fill="#fff085" />
+          <rect x="4" y="13" width="1" height="1" fill="#f97316" />
+          <rect x="11" y="13" width="1" height="1" fill="#f97316" />
+        </svg>
+      );
+
+    case 'spawn_sheep':
+      return (
+        <svg viewBox="0 0 16 16" className={className} shapeRendering="crispEdges" aria-hidden="true">
+          <rect width="16" height="16" fill="#1c3322" />
+          <rect x="0" y="12" width="16" height="4" fill="#3a7d34" />
+          {/* Fluffy wool silhouette */}
+          <rect x="5" y="3" width="7" height="2" fill="#ffffff" />
+          <rect x="4" y="5" width="9" height="5" fill="#f1f5f9" />
+          <rect x="6" y="4" width="5" height="3" fill="#ffffff" />
+          <rect x="5" y="9" width="7" height="2" fill="#cbd5e1" />
+          {/* Charcoal sheep face & ears */}
+          <rect x="2" y="5" width="4" height="4" fill="#334155" />
+          <rect x="2" y="4" width="1" height="1" fill="#475569" />
+          <rect x="3" y="6" width="1" height="1" fill="#f8fafc" />
+          {/* Little hooves */}
+          <rect x="5" y="11" width="2" height="3" fill="#1e293b" />
+          <rect x="10" y="11" width="2" height="3" fill="#1e293b" />
+        </svg>
+      );
+
+    case 'spawn_wolf':
+      return (
+        <svg viewBox="0 0 16 16" className={className} shapeRendering="crispEdges" aria-hidden="true">
+          <rect width="16" height="16" fill="#18202c" />
+          {/* Pointed wolf ears */}
+          <rect x="4" y="2" width="2" height="2" fill="#64748b" />
+          <rect x="10" y="2" width="2" height="2" fill="#64748b" />
+          <rect x="5" y="3" width="1" height="1" fill="#cbd5e1" />
+          <rect x="10" y="3" width="1" height="1" fill="#cbd5e1" />
+          {/* Grey wolf head & mane */}
+          <rect x="4" y="4" width="8" height="4" fill="#94a3b8" />
+          <rect x="3" y="6" width="10" height="4" fill="#64748b" />
+          {/* Pale muzzle & black nose */}
+          <rect x="6" y="7" width="4" height="3" fill="#e2e8f0" />
+          <rect x="7" y="9" width="2" height="1" fill="#0f172a" />
+          {/* Piercing amber eyes */}
+          <rect x="5" y="5" width="1" height="1" fill="#fbbf24" />
+          <rect x="10" y="5" width="1" height="1" fill="#fbbf24" />
+          {/* Shoulders & chest fur */}
+          <rect x="4" y="10" width="8" height="4" fill="#475569" />
+          <rect x="6" y="11" width="4" height="3" fill="#cbd5e1" />
+        </svg>
+      );
+  }
+}
+
+export function WorldGlobeIcon({ className = 'w-6 h-6' }: IconProps) {
+  return (
+    <svg viewBox="0 0 16 16" className={className} shapeRendering="crispEdges" aria-hidden="true">
+      <rect x="5" y="1" width="6" height="1" fill="#0c111a" />
+      <rect x="3" y="2" width="10" height="12" fill="#2673bf" />
+      <rect x="2" y="4" width="12" height="8" fill="#2673bf" />
+      <rect x="4" y="2" width="8" height="1" fill="#42a0e0" />
+      <rect x="3" y="4" width="2" height="4" fill="#42a0e0" />
+      {/* Green continents */}
+      <rect x="4" y="3" width="4" height="3" fill="#63b83c" />
+      <rect x="5" y="6" width="3" height="3" fill="#4f992f" />
+      <rect x="9" y="5" width="4" height="4" fill="#63b83c" />
+      <rect x="10" y="9" width="2" height="2" fill="#4f992f" />
+      <rect x="6" y="11" width="3" height="2" fill="#ebd181" />
+      {/* Shine */}
+      <rect x="4" y="3" width="1" height="1" fill="#9ee86b" />
+    </svg>
+  );
+}
+
+export function PresetPreviewIcon({
+  preset,
+  className = 'w-10 h-7',
+}: {
+  preset: WorldPreset;
+  className?: string;
+}) {
+  if (preset === 'continent') {
+    return (
+      <svg viewBox="0 0 20 14" className={className} shapeRendering="crispEdges" aria-hidden="true">
+        <rect width="20" height="14" fill="#184b87" />
+        <rect x="3" y="2" width="14" height="10" fill="#328cc9" />
+        <rect x="4" y="3" width="12" height="8" fill="#ebd07f" />
+        <rect x="5" y="4" width="10" height="6" fill="#5fb03a" />
+        <rect x="6" y="5" width="4" height="4" fill="#2d7a32" />
+        <rect x="10" y="5" width="3" height="3" fill="#7c8591" />
+        <rect x="11" y="6" width="1" height="1" fill="#eef6fc" />
+      </svg>
+    );
+  }
+  if (preset === 'archipelago') {
+    return (
+      <svg viewBox="0 0 20 14" className={className} shapeRendering="crispEdges" aria-hidden="true">
+        <rect width="20" height="14" fill="#184b87" />
+        {/* Island 1 */}
+        <rect x="2" y="2" width="6" height="5" fill="#328cc9" />
+        <rect x="3" y="3" width="4" height="3" fill="#ebd07f" />
+        <rect x="4" y="4" width="2" height="1" fill="#5fb03a" />
+        {/* Island 2 */}
+        <rect x="11" y="2" width="7" height="6" fill="#328cc9" />
+        <rect x="12" y="3" width="5" height="4" fill="#ebd07f" />
+        <rect x="13" y="4" width="3" height="2" fill="#2d7a32" />
+        {/* Island 3 */}
+        <rect x="5" y="7" width="8" height="5" fill="#328cc9" />
+        <rect x="6" y="8" width="6" height="3" fill="#ebd07f" />
+        <rect x="7" y="9" width="4" height="1" fill="#5fb03a" />
+        <rect x="8" y="9" width="1" height="1" fill="#7c8591" />
+      </svg>
+    );
+  }
+  // Ring
+  return (
+    <svg viewBox="0 0 20 14" className={className} shapeRendering="crispEdges" aria-hidden="true">
+      <rect width="20" height="14" fill="#184b87" />
+      <rect x="2" y="1" width="16" height="12" fill="#328cc9" />
+      <rect x="3" y="2" width="14" height="10" fill="#ebd07f" />
+      <rect x="4" y="3" width="12" height="8" fill="#5fb03a" />
+      {/* Inner lagoon */}
+      <rect x="6" y="4" width="8" height="6" fill="#328cc9" />
+      <rect x="7" y="5" width="6" height="4" fill="#1b5496" />
+      {/* Tiny central sanctuary peak */}
+      <rect x="9" y="6" width="2" height="2" fill="#ebd07f" />
+      <rect x="9" y="6" width="1" height="1" fill="#eef6fc" />
+    </svg>
+  );
+}
+
+export function TerraBoxLogo({ className = 'w-72 h-auto' }: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 320 96"
+      className={className}
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      role="img"
+      aria-label="TerraBox"
+    >
+      {/* Floating pixel world emblem on top-left */}
+      <g shapeRendering="crispEdges">
+        {/* Drop shadow */}
+        <rect x="12" y="74" width="48" height="6" fill="#070d17" fillOpacity="0.6" />
+        {/* Stone underside */}
+        <rect x="10" y="50" width="52" height="18" fill="#5d6673" />
+        <rect x="14" y="68" width="44" height="6" fill="#444b57" />
+        {/* Dirt layer */}
+        <rect x="10" y="38" width="52" height="14" fill="#8f623c" />
+        <rect x="16" y="44" width="6" height="4" fill="#704a2b" />
+        <rect x="42" y="42" width="8" height="4" fill="#704a2b" />
+        {/* Lush Grass top */}
+        <rect x="8" y="28" width="56" height="12" fill="#5eb338" />
+        <rect x="8" y="28" width="56" height="4" fill="#7fd150" />
+        {/* Mini waterfall */}
+        <rect x="46" y="30" width="8" height="38" fill="#3aa1de" />
+        <rect x="48" y="32" width="2" height="34" fill="#8ad8fa" />
+        {/* Mini pixel tree */}
+        <rect x="20" y="10" width="10" height="4" fill="#4ab346" />
+        <rect x="16" y="14" width="18" height="8" fill="#2c8035" />
+        <rect x="22" y="22" width="6" height="8" fill="#6b4426" />
+        {/* Mini snowy peak */}
+        <rect x="34" y="16" width="6" height="4" fill="#eef6fc" />
+        <rect x="30" y="20" width="14" height="8" fill="#838e9c" />
+        {/* Crisp outer frame */}
+        <rect x="8" y="26" width="56" height="2" fill="#090d14" />
+      </g>
+
+      {/* Bold pixel-style wordmark */}
+      <text
+        x="82"
+        y="57"
+        fill="#090d14"
+        fontFamily="Silkscreen, monospace"
+        fontWeight="700"
+        fontSize="36"
+        letterSpacing="1"
+      >
+        TERRABOX
+      </text>
+      <text
+        x="82"
+        y="53"
+        fill="#f7d154"
+        fontFamily="Silkscreen, monospace"
+        fontWeight="700"
+        fontSize="36"
+        letterSpacing="1"
+      >
+        TERRABOX
+      </text>
+      <text
+        x="84"
+        y="76"
+        fill="#a7bdd6"
+        fontFamily="Plus Jakarta Sans, sans-serif"
+        fontWeight="600"
+        fontSize="13"
+        letterSpacing="0.4"
+      >
+        Simulador de Mundos en Pixel Art
+      </text>
+    </svg>
+  );
+}

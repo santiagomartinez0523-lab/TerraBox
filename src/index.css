@@ -1,0 +1,107 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #0b1524;
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+.font-pixel {
+  font-family: 'Silkscreen', monospace;
+}
+
+.font-mono-num {
+  font-family: 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.pixelated {
+  image-rendering: -moz-crisp-edges;
+  image-rendering: -webkit-crisp-edges;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+/* Retro pixel panel bevel & crisp shadow (no backdrop-filter over canvas) */
+.pixel-panel {
+  background-color: #161d29;
+  border: 2px solid #090d14;
+  box-shadow:
+    inset 0 2px 0 0 #2b374d,
+    inset 0 -2px 0 0 #0e131c,
+    0 4px 0 0 rgba(5, 9, 15, 0.72);
+}
+
+.pixel-btn {
+  background-color: #1f293a;
+  border: 2px solid #0c111a;
+  box-shadow:
+    inset 0 2px 0 0 #34445e,
+    inset 0 -2px 0 0 #131924;
+  transition: transform 100ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.pixel-btn:hover {
+  background-color: #28354b;
+  box-shadow:
+    inset 0 2px 0 0 #425678,
+    inset 0 -2px 0 0 #171f2e;
+}
+
+.pixel-btn:active {
+  transform: translateY(1px);
+  box-shadow:
+    inset 0 2px 0 0 #131924,
+    inset 0 -1px 0 0 #2c3a52;
+}
+
+.pixel-btn-active {
+  background-color: #2d405e;
+  border-color: #f4b942;
+  box-shadow:
+    inset 0 2px 0 0 #4c6894,
+    inset 0 -2px 0 0 #1c2940,
+    0 0 0 1px #0c111a;
+}
+
+.pixel-btn-primary {
+  background-color: #d99b26;
+  border: 2px solid #0c111a;
+  color: #120d05;
+  box-shadow:
+    inset 0 2px 0 0 #f7cf6c,
+    inset 0 -3px 0 0 #996512,
+    0 4px 0 0 rgba(5, 9, 15, 0.75);
+  transition: transform 100ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 120ms ease;
+}
+
+.pixel-btn-primary:hover {
+  background-color: #ebb038;
+}
+
+.pixel-btn-primary:active {
+  transform: translateY(2px);
+  box-shadow:
+    inset 0 2px 0 0 #a87216,
+    inset 0 -1px 0 0 #f7cf6c,
+    0 2px 0 0 rgba(5, 9, 15, 0.75);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pixel-btn,
+  .pixel-btn-primary {
+    transition: none;
+  }
+}

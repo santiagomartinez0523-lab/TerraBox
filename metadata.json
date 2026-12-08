@@ -1,0 +1,6 @@
+{
+  "name": "TerraBox",
+  "description": "Minijuego sandbox 2D en pixel art al estilo WorldBox con generación procedural de continentes, agua animada, cámara fluida y herramientas de terraformación.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
