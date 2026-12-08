@@ -1,15 +1,16 @@
 import {
   Boat,
   Creature,
+  DEFAULT_WORLD_H,
+  DEFAULT_WORLD_W,
   House,
   Kingdom,
   Port,
   VolcanoVent,
-  WORLD_H,
-  WORLD_W,
   WorldData,
   WorldEntity,
   WorldPreset,
+  WorldSizeId,
 } from './types';
 
 export interface ChronicleEntry {
@@ -27,6 +28,9 @@ interface SerializedWorld {
   year: number;
   seed: number;
   preset: WorldPreset;
+  sizeId?: WorldSizeId;
+  width?: number;
+  height?: number;
   tiles: string;
   elevation: string;
   variant: string;
@@ -84,6 +88,9 @@ export function saveWorldToStorage(
       year,
       seed: world.seed,
       preset: world.preset,
+      sizeId: world.sizeId,
+      width: world.width,
+      height: world.height,
       tiles: uint8ToBase64(world.tiles),
       elevation: uint8ToBase64(world.elevation),
       variant: uint8ToBase64(world.variant),
@@ -118,7 +125,19 @@ export function loadWorldFromStorage(): {
     const parsed = JSON.parse(raw) as SerializedWorld;
     if (!parsed || parsed.version !== 1) return null;
 
-    const total = WORLD_W * WORLD_H;
+    const width = typeof parsed.width === 'number' && parsed.width > 0 ? parsed.width : DEFAULT_WORLD_W;
+    const height =
+      typeof parsed.height === 'number' && parsed.height > 0 ? parsed.height : DEFAULT_WORLD_H;
+    const sizeId: WorldSizeId =
+      parsed.sizeId === 'large' || parsed.sizeId === 'titanic' || parsed.sizeId === 'normal'
+        ? parsed.sizeId
+        : width >= 400
+        ? 'titanic'
+        : width >= 300
+        ? 'large'
+        : 'normal';
+
+    const total = width * height;
     const kingdoms: Kingdom[] = Array.isArray(parsed.kingdoms)
       ? parsed.kingdoms.map((k) => ({
           ...k,
@@ -127,9 +146,18 @@ export function loadWorldFromStorage(): {
         }))
       : [];
 
+    const houses: House[] = Array.isArray(parsed.houses)
+      ? parsed.houses.map((h) => ({
+          ...h,
+          kind: h.kind ?? (h.level >= 2 ? 'hall' : 'house'),
+          age: typeof h.age === 'number' ? h.age : 0,
+        }))
+      : [];
+
     const world: WorldData = {
-      width: WORLD_W,
-      height: WORLD_H,
+      width,
+      height,
+      sizeId,
       seed: parsed.seed ?? 1,
       preset: parsed.preset ?? 'continent',
       tiles: base64ToUint8(parsed.tiles, total),
@@ -141,7 +169,7 @@ export function loadWorldFromStorage(): {
       territory: base64ToUint8(parsed.territory, total),
       volcanoes: Array.isArray(parsed.volcanoes) ? parsed.volcanoes : [],
       kingdoms,
-      houses: Array.isArray(parsed.houses) ? parsed.houses : [],
+      houses,
       ports: Array.isArray(parsed.ports) ? parsed.ports : [],
       boats: Array.isArray(parsed.boats) ? parsed.boats : [],
       entities: Array.isArray(parsed.entities) ? parsed.entities : [],

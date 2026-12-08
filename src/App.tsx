@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BottomToolbar } from './components/BottomToolbar';
 import { InspectorCard } from './components/InspectorCard';
+import { Minimap } from './components/Minimap';
 import { TitleOverlay } from './components/TitleOverlay';
 import { TopHud } from './components/TopHud';
 import { WorldChronicle } from './components/WorldChronicle';
@@ -17,8 +18,10 @@ import {
   TERRAIN_TOOLS,
   ToolbarTab,
   ToolId,
+  WORLD_SIZE_MAP,
   WorldBannerEvent,
   WorldPreset,
+  WorldSizeId,
 } from './engine/types';
 import { WorldEngine } from './engine/WorldEngine';
 import { ChronicleEntry, hasSavedWorld } from './engine/worldStorage';
@@ -36,6 +39,9 @@ const INITIAL_HUD: HudSnapshot = {
   fireCount: 0,
   totalPopulation: 0,
   kingdomCount: 0,
+  worldWidth: 200,
+  worldHeight: 140,
+  worldSizeId: 'normal',
   inspection: null,
 };
 
@@ -56,6 +62,7 @@ export default function App() {
 
   const [phase, setPhase] = useState<GamePhase>('TITLE');
   const [preset, setPreset] = useState<WorldPreset>('continent');
+  const [worldSize, setWorldSize] = useState<WorldSizeId>('normal');
   const [activeTab, setActiveTab] = useState<ToolbarTab>('terrain');
   const [activeTool, setActiveTool] = useState<ToolId>('grass');
   const [activeBrushSize, setActiveBrushSize] = useState<BrushSizeId>('medium');
@@ -114,6 +121,7 @@ export default function App() {
     const engine = new WorldEngine(
       canvas,
       'continent',
+      'normal',
       (snapshot) => setHud(snapshot),
       (mode) => setCursorMode(mode),
       handleWorldEvent
@@ -170,20 +178,33 @@ export default function App() {
     engineRef.current?.setSpeed(nextSpeed);
   }, []);
 
-  const handleGenerateWorld = useCallback((nextPreset: WorldPreset) => {
-    setPreset(nextPreset);
-    setBannerEvent(null);
-    const id = localLogIdRef.current++;
-    setChronicle([
-      {
-        id,
-        year: 1,
-        text: `Nació un nuevo mundo (${PRESET_NAMES[nextPreset]})`,
-        accent: '#63b33b',
-      },
-    ]);
-    engineRef.current?.regenerateWorld(nextPreset);
-  }, []);
+  const handleGenerateWorld = useCallback(
+    (nextPreset: WorldPreset, nextSize?: WorldSizeId) => {
+      const sizeToUse = nextSize ?? worldSize;
+      setPreset(nextPreset);
+      setWorldSize(sizeToUse);
+      setBannerEvent(null);
+      const id = localLogIdRef.current++;
+      setChronicle([
+        {
+          id,
+          year: 1,
+          text: `Nació un nuevo mundo (${PRESET_NAMES[nextPreset]} · ${WORLD_SIZE_MAP[sizeToUse].label})`,
+          accent: '#63b33b',
+        },
+      ]);
+      engineRef.current?.regenerateWorld(nextPreset, sizeToUse);
+    },
+    [worldSize]
+  );
+
+  const handleSelectTitleSize = useCallback(
+    (nextSize: WorldSizeId) => {
+      soundEngine.playUiClick(520);
+      handleGenerateWorld(preset, nextSize);
+    },
+    [preset, handleGenerateWorld]
+  );
 
   const handleToggleBorders = useCallback(() => {
     soundEngine.playUiClick(500);
@@ -227,13 +248,14 @@ export default function App() {
     const loaded = engineRef.current?.loadFromLocalStorage();
     if (loaded) {
       setPreset(loaded.preset);
+      setWorldSize(loaded.sizeId);
       if (loaded.chronicle.length > 0) {
         setChronicle(loaded.chronicle);
       }
       showTransientBanner({
         id: localLogIdRef.current++,
         year: loaded.year,
-        text: 'Mundo cargado correctamente',
+        text: `Mundo ${WORLD_SIZE_MAP[loaded.sizeId].label} cargado`,
         accent: '#f8d264',
       });
     }
@@ -285,6 +307,14 @@ export default function App() {
   const handleInspectKingdom = useCallback((kingdomId: number) => {
     soundEngine.playUiClick(520);
     engineRef.current?.inspectKingdom(kingdomId);
+  }, []);
+
+  const handleAttachMinimap = useCallback((canvas: HTMLCanvasElement | null) => {
+    engineRef.current?.attachMinimapCanvas(canvas);
+  }, []);
+
+  const handleTeleportMinimap = useCallback((nx: number, ny: number) => {
+    engineRef.current?.panCameraToNormalized(nx, ny);
   }, []);
 
   // Keyboard shortcuts during active play
@@ -379,7 +409,9 @@ export default function App() {
       {phase === 'TITLE' ? (
         <TitleOverlay
           selectedPreset={preset}
-          onSelectPreset={handleGenerateWorld}
+          selectedSize={worldSize}
+          onSelectPreset={(p) => handleGenerateWorld(p, worldSize)}
+          onSelectSize={handleSelectTitleSize}
           onStart={handleStartGame}
         />
       ) : (
@@ -411,11 +443,19 @@ export default function App() {
               onInspectKingdom={handleInspectKingdom}
             />
           )}
+          <Minimap
+            worldWidth={hud.worldWidth}
+            worldHeight={hud.worldHeight}
+            worldSizeId={hud.worldSizeId}
+            onAttachCanvas={handleAttachMinimap}
+            onTeleport={handleTeleportMinimap}
+          />
           <BottomToolbar
             activeTab={activeTab}
             activeTool={activeTool}
             activeBrushSize={activeBrushSize}
             currentPreset={preset}
+            currentSize={worldSize}
             onSelectTab={handleSelectTab}
             onSelectTool={handleSelectTool}
             onSelectBrushSize={handleSelectBrushSize}

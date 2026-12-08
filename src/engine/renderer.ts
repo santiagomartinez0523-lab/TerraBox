@@ -1,4 +1,4 @@
-import { SUB_PIXEL, TileType, WORLD_H, WORLD_W, WorldData } from './types';
+import { DEFAULT_WORLD_H, DEFAULT_WORLD_W, SUB_PIXEL, TileType, WorldData } from './types';
 
 // Pack RGBA into little-endian Uint32 (ABGR) for fast ImageData writes
 function packRGBA(r: number, g: number, b: number, a = 255): number {
@@ -90,6 +90,17 @@ const PALETTE = {
   ],
   ashChar: packRGBA(28, 25, 29),
 
+  // Barren radioactive wasteland (Tsar Bomb fallout rim — stays sterile until rain!)
+  wasteland: [
+    packRGBA(116, 108, 62),
+    packRGBA(102, 96, 54),
+    packRGBA(126, 118, 66),
+    packRGBA(90, 86, 48),
+  ],
+  wastelandCrack: packRGBA(64, 62, 36),
+  wastelandGlow: packRGBA(168, 232, 68),
+  wastelandGlowSoft: packRGBA(136, 186, 58),
+
   // Molten lava
   lavaDeep: packRGBA(186, 36, 18),
   lavaMid: packRGBA(235, 82, 22),
@@ -102,6 +113,25 @@ const PALETTE = {
   fireOrange: packRGBA(255, 136, 28),
   fireYellow: packRGBA(255, 232, 96),
   fireWhite: packRGBA(255, 252, 205),
+
+  // Stone/cobble roads (Humans & Dwarf stone streets)
+  road: [
+    packRGBA(186, 174, 152),
+    packRGBA(172, 160, 140),
+    packRGBA(198, 187, 166),
+    packRGBA(158, 147, 130),
+  ],
+  roadMortar: packRGBA(126, 117, 104),
+
+  // Golden wheat farm fields (Humans)
+  wheat: [
+    packRGBA(236, 188, 52),
+    packRGBA(246, 204, 74),
+    packRGBA(220, 168, 38),
+    packRGBA(250, 214, 92),
+  ],
+  wheatFurrow: packRGBA(154, 112, 42),
+  wheatGleam: packRGBA(255, 234, 132),
 };
 
 export type ParticleKind =
@@ -129,49 +159,98 @@ export interface RenderParticle {
 
 export class WorldPixelRenderer {
   public readonly bufferCanvas: HTMLCanvasElement;
+  public readonly minimapCanvas: HTMLCanvasElement;
   private readonly bufferCtx: CanvasRenderingContext2D;
-  private readonly imgData: ImageData;
-  private readonly framePixels: Uint32Array;
-  private readonly basePixels: Uint32Array;
-  private readonly pixelW: number;
-  private readonly pixelH: number;
-  private readonly shorelineMask: Uint8Array; // bitmask: 1=N, 2=S, 4=W, 8=E touches land
+  private readonly minimapCtx: CanvasRenderingContext2D;
+
+  private worldW = 0;
+  private worldH = 0;
+  private pixelW = 0;
+  private pixelH = 0;
+
+  private imgData!: ImageData;
+  private framePixels!: Uint32Array;
+  private basePixels!: Uint32Array;
+  private shorelineMask!: Uint8Array; // bitmask: 1=N, 2=S, 4=W, 8=E touches land
+
+  private minimapImgData!: ImageData;
+  private minimapPixels!: Uint32Array;
+
+  // Throttle full-map animated water re-uploads when zoomed way out on huge worlds
+  private lastAnimUploadTs = 0;
+  private hasDirtyStaticTiles = true;
 
   constructor() {
-    this.pixelW = WORLD_W * SUB_PIXEL;
-    this.pixelH = WORLD_H * SUB_PIXEL;
-
     this.bufferCanvas = document.createElement('canvas');
-    this.bufferCanvas.width = this.pixelW;
-    this.bufferCanvas.height = this.pixelH;
-
     const ctx = this.bufferCanvas.getContext('2d', { alpha: false });
     if (!ctx) throw new Error('Could not initialize 2D offscreen context');
     ctx.imageSmoothingEnabled = false;
     this.bufferCtx = ctx;
 
-    this.imgData = ctx.createImageData(this.pixelW, this.pixelH);
+    this.minimapCanvas = document.createElement('canvas');
+    const mCtx = this.minimapCanvas.getContext('2d', { alpha: false });
+    if (!mCtx) throw new Error('Could not initialize minimap offscreen context');
+    mCtx.imageSmoothingEnabled = false;
+    this.minimapCtx = mCtx;
+
+    this.ensureWorldSize(DEFAULT_WORLD_W, DEFAULT_WORLD_H);
+  }
+
+  public ensureWorldSize(width: number, height: number): void {
+    if (this.worldW === width && this.worldH === height) return;
+
+    this.worldW = width;
+    this.worldH = height;
+    this.pixelW = width * SUB_PIXEL;
+    this.pixelH = height * SUB_PIXEL;
+
+    this.bufferCanvas.width = this.pixelW;
+    this.bufferCanvas.height = this.pixelH;
+    this.bufferCtx.imageSmoothingEnabled = false;
+
+    this.imgData = this.bufferCtx.createImageData(this.pixelW, this.pixelH);
     this.framePixels = new Uint32Array(this.imgData.data.buffer);
     this.basePixels = new Uint32Array(this.pixelW * this.pixelH);
-    this.shorelineMask = new Uint8Array(WORLD_W * WORLD_H);
+    this.shorelineMask = new Uint8Array(width * height);
+
+    this.minimapCanvas.width = width;
+    this.minimapCanvas.height = height;
+    this.minimapCtx.imageSmoothingEnabled = false;
+    this.minimapImgData = this.minimapCtx.createImageData(width, height);
+    this.minimapPixels = new Uint32Array(this.minimapImgData.data.buffer);
+
+    this.hasDirtyStaticTiles = true;
+    this.lastAnimUploadTs = 0;
   }
 
   public bakeFullWorld(world: WorldData): void {
-    this.bakeRegion(world, 0, 0, WORLD_W - 1, WORLD_H - 1);
+    this.ensureWorldSize(world.width, world.height);
+    this.bakeRegion(world, 0, 0, world.width - 1, world.height - 1);
   }
 
+  /**
+   * Dirty-region offscreen tile baker: only recomputes pixels & uploads the exact modified
+   * rectangle for both the main terrain buffer and the 1:1 minimap terrain buffer!
+   */
   public bakeRegion(world: WorldData, minX: number, minY: number, maxX: number, maxY: number): void {
+    this.ensureWorldSize(world.width, world.height);
+
+    const w = world.width;
+    const h = world.height;
     const x0 = Math.max(0, minX - 1);
     const y0 = Math.max(0, minY - 1);
-    const x1 = Math.min(WORLD_W - 1, maxX + 1);
-    const y1 = Math.min(WORLD_H - 1, maxY + 1);
+    const x1 = Math.min(w - 1, maxX + 1);
+    const y1 = Math.min(h - 1, maxY + 1);
+    if (x0 > x1 || y0 > y1) return;
 
     const { tiles, elevation, variant, trees } = world;
     const pw = this.pixelW;
     const base = this.basePixels;
+    const frame = this.framePixels;
+    const mini = this.minimapPixels;
 
     for (let y = y0; y <= y1; y++) {
-      const rowOffset = y * WORLD_W;
+      const rowOffset = y * w;
       const py0 = y * SUB_PIXEL * pw;
       const py1 = (y * SUB_PIXEL + 1) * pw;
 
@@ -184,10 +263,10 @@ export class WorldPixelRenderer {
         // Track shoreline adjacency for animated foam
         let shoreBits = 0;
         if (tile === TileType.SHALLOW_WATER || tile === TileType.DEEP_WATER) {
-          if (y > 0 && tiles[idx - WORLD_W] >= TileType.SAND) shoreBits |= 1;
-          if (y < WORLD_H - 1 && tiles[idx + WORLD_W] >= TileType.SAND) shoreBits |= 2;
+          if (y > 0 && tiles[idx - w] >= TileType.SAND) shoreBits |= 1;
+          if (y < h - 1 && tiles[idx + w] >= TileType.SAND) shoreBits |= 2;
           if (x > 0 && tiles[idx - 1] >= TileType.SAND) shoreBits |= 4;
-          if (x < WORLD_W - 1 && tiles[idx + 1] >= TileType.SAND) shoreBits |= 8;
+          if (x < w - 1 && tiles[idx + 1] >= TileType.SAND) shoreBits |= 8;
         }
         this.shorelineMask[idx] = shoreBits;
 
@@ -195,6 +274,7 @@ export class WorldPixelRenderer {
         let cTR = 0;
         let cBL = 0;
         let cBR = 0;
+        let miniColor = 0;
 
         switch (tile) {
           case TileType.DEEP_WATER: {
@@ -204,6 +284,7 @@ export class WorldPixelRenderer {
             cTR = v & 8 ? c2 : c;
             cBL = c;
             cBR = v & 16 ? c2 : c;
+            miniColor = PALETTE.deepWater[0];
             break;
           }
 
@@ -214,21 +295,23 @@ export class WorldPixelRenderer {
             cTR = v & 4 ? c2 : c;
             cBL = v & 8 ? c2 : c;
             cBR = c;
+            miniColor = PALETTE.shallowWater[1];
             break;
           }
 
           case TileType.SAND: {
             const c = PALETTE.sand[v & 3];
             const touchesWater =
-              (y > 0 && tiles[idx - WORLD_W] <= TileType.SHALLOW_WATER) ||
-              (y < WORLD_H - 1 && tiles[idx + WORLD_W] <= TileType.SHALLOW_WATER) ||
+              (y > 0 && tiles[idx - w] <= TileType.SHALLOW_WATER) ||
+              (y < h - 1 && tiles[idx + w] <= TileType.SHALLOW_WATER) ||
               (x > 0 && tiles[idx - 1] <= TileType.SHALLOW_WATER) ||
-              (x < WORLD_W - 1 && tiles[idx + 1] <= TileType.SHALLOW_WATER);
+              (x < w - 1 && tiles[idx + 1] <= TileType.SHALLOW_WATER);
             const alt = touchesWater ? PALETTE.sandWet : PALETTE.sand[(v + 1) & 3];
             cTL = c;
             cTR = (v & 12) === 0 ? alt : c;
             cBL = touchesWater && (v & 2) ? alt : c;
             cBR = (v & 24) === 8 ? alt : c;
+            miniColor = PALETTE.sand[0];
             break;
           }
 
@@ -239,6 +322,7 @@ export class WorldPixelRenderer {
             cTR = c;
             cBL = c;
             cBR = (v & 15) === 3 ? speck : PALETTE.soil[(v + 1) & 3];
+            miniColor = PALETTE.soil[0];
             break;
           }
 
@@ -251,6 +335,7 @@ export class WorldPixelRenderer {
             cBR = c;
             if (v === 17) cTR = PALETTE.grassFlowerA;
             else if (v === 219) cBL = PALETTE.grassFlowerB;
+            miniColor = PALETTE.grass[0];
             break;
           }
 
@@ -264,48 +349,52 @@ export class WorldPixelRenderer {
                 cTR = PALETTE.treePineDark;
                 cBL = PALETTE.treeTrunk;
                 cBR = PALETTE.treePineDark;
+                miniColor = PALETTE.treePineDark;
               } else if (treeStage === 2) {
                 cTL = PALETTE.treeCrownBright;
                 cTR = PALETTE.treeCrownMid;
                 cBL = PALETTE.treeCrownDark;
                 cBR = PALETTE.treeTrunk;
+                miniColor = PALETTE.treeCrownMid;
               } else {
                 cTL = PALETTE.treeCrownMid;
                 cTR = PALETTE.treeCrownBright;
                 cBL = floor;
                 cBR = PALETTE.treeTrunk;
+                miniColor = PALETTE.treeCrownMid;
               }
             } else {
               cTL = floor;
               cTR = PALETTE.forestFloor[(v + 1) & 3];
               cBL = PALETTE.forestFloor[(v + 2) & 3];
               cBR = floor;
+              miniColor = PALETTE.forestFloor[0];
             }
             break;
           }
 
           case TileType.MOUNTAIN: {
             const c = PALETTE.mountainBase[v & 3];
-            const nwElev = x > 0 && y > 0 ? elevation[idx - WORLD_W - 1] : elevation[idx];
-            const seElev =
-              x < WORLD_W - 1 && y < WORLD_H - 1 ? elevation[idx + WORLD_W + 1] : elevation[idx];
+            const nwElev = x > 0 && y > 0 ? elevation[idx - w - 1] : elevation[idx];
+            const seElev = x < w - 1 && y < h - 1 ? elevation[idx + w + 1] : elevation[idx];
             const curElev = elevation[idx];
 
             cTL = curElev >= nwElev ? PALETTE.mountainLight : c;
             cTR = c;
             cBL = c;
             cBR = curElev > seElev + 2 ? PALETTE.mountainShadow : PALETTE.mountainBase[(v + 2) & 3];
+            miniColor = PALETTE.mountainBase[1];
             break;
           }
 
           case TileType.SNOW: {
             const c = PALETTE.snow[v & 3];
-            const seTile =
-              x < WORLD_W - 1 && y < WORLD_H - 1 ? tiles[idx + WORLD_W + 1] : TileType.SNOW;
+            const seTile = x < w - 1 && y < h - 1 ? tiles[idx + w + 1] : TileType.SNOW;
             cTL = PALETTE.snow[2];
             cTR = c;
             cBL = c;
             cBR = seTile < TileType.SNOW ? PALETTE.snowShadow : PALETTE.snow[(v + 1) & 3];
+            miniColor = PALETTE.snow[0];
             break;
           }
 
@@ -315,6 +404,7 @@ export class WorldPixelRenderer {
             cTR = c;
             cBL = PALETTE.ash[(v + 1) & 3];
             cBR = (v & 11) === 3 ? PALETTE.ashChar : c;
+            miniColor = PALETTE.ash[0];
             break;
           }
 
@@ -323,6 +413,41 @@ export class WorldPixelRenderer {
             cTR = PALETTE.lavaBright;
             cBL = PALETTE.lavaDeep;
             cBR = PALETTE.lavaMid;
+            miniColor = PALETTE.lavaBright;
+            break;
+          }
+
+          case TileType.WASTELAND: {
+            const c = PALETTE.wasteland[v & 3];
+            cTL = (v & 7) === 0 ? PALETTE.wastelandCrack : c;
+            cTR = (v & 15) === 5 ? PALETTE.wastelandGlowSoft : PALETTE.wasteland[(v + 1) & 3];
+            cBL = PALETTE.wasteland[(v + 2) & 3];
+            cBR = (v & 11) === 2 ? PALETTE.wastelandCrack : c;
+            miniColor = PALETTE.wasteland[0];
+            break;
+          }
+
+          case TileType.ROAD: {
+            const c = PALETTE.road[v & 3];
+            const alt = PALETTE.road[(v + 2) & 3];
+            const checker = (x + y) & 1;
+            cTL = checker === 0 ? c : alt;
+            cTR = (v & 7) === 0 ? PALETTE.roadMortar : alt;
+            cBL = (v & 11) === 4 ? PALETTE.roadMortar : alt;
+            cBR = checker === 0 ? alt : c;
+            miniColor = PALETTE.road[0];
+            break;
+          }
+
+          case TileType.WHEAT: {
+            const goldA = PALETTE.wheat[v & 3];
+            const goldB = PALETTE.wheat[(v + 1) & 3];
+            // Crisp horizontal crop rows with rich plowed furrow line
+            cTL = goldA;
+            cTR = goldB;
+            cBL = (y & 1) === 0 ? PALETTE.wheatFurrow : goldB;
+            cBR = (v & 7) === 0 ? PALETTE.wheatFurrow : goldA;
+            miniColor = PALETTE.wheat[1];
             break;
           }
         }
@@ -331,18 +456,66 @@ export class WorldPixelRenderer {
         base[py0 + px + 1] = cTR;
         base[py1 + px] = cBL;
         base[py1 + px + 1] = cBR;
+
+        // Mirror immediately into live frame buffer so partial dirty uploads stay 100% synced
+        frame[py0 + px] = cTL;
+        frame[py0 + px + 1] = cTR;
+        frame[py1 + px] = cBL;
+        frame[py1 + px + 1] = cBR;
+
+        mini[idx] = miniColor;
       }
     }
+
+    // Partial dirty-rect upload to offscreen buffers (only changed tiles!)
+    const dirtyPxX = x0 * SUB_PIXEL;
+    const dirtyPxY = y0 * SUB_PIXEL;
+    const dirtyPxW = (x1 - x0 + 1) * SUB_PIXEL;
+    const dirtyPxH = (y1 - y0 + 1) * SUB_PIXEL;
+    this.bufferCtx.putImageData(this.imgData, 0, 0, dirtyPxX, dirtyPxY, dirtyPxW, dirtyPxH);
+    this.minimapCtx.putImageData(this.minimapImgData, 0, 0, x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+    this.hasDirtyStaticTiles = true;
   }
 
   /**
-   * Composes animated water waves/foam, pulsing molten lava, and flickering pixel fire
-   * onto the ImageData buffer and uploads it to the offscreen canvas.
+   * Composes animated water waves/foam, pulsing molten lava, flickering fire, and wasteland shimmer
+   * strictly inside the currently visible camera viewport bounds for rock-solid 60 FPS on Titanic maps.
    */
-  public renderAnimatedFrame(world: WorldData, waterTime: number, fxTime: number): void {
-    const frame = this.framePixels;
-    frame.set(this.basePixels);
+  public renderAnimatedFrame(
+    world: WorldData,
+    waterTime: number,
+    fxTime: number,
+    visMinX = 0,
+    visMinY = 0,
+    visMaxX = world.width - 1,
+    visMaxY = world.height - 1,
+    forceFullUpload = false
+  ): void {
+    this.ensureWorldSize(world.width, world.height);
 
+    const w = world.width;
+    const h = world.height;
+    const x0 = Math.max(0, Math.min(w - 1, Math.floor(visMinX)));
+    const y0 = Math.max(0, Math.min(h - 1, Math.floor(visMinY)));
+    const x1 = Math.max(x0, Math.min(w - 1, Math.ceil(visMaxX)));
+    const y1 = Math.max(y0, Math.min(h - 1, Math.ceil(visMaxY)));
+
+    const visTiles = (x1 - x0 + 1) * (y1 - y0 + 1);
+    const now = performance.now();
+
+    // Adaptive animation cadence when zoomed all the way out on huge maps (keeps 60 FPS effortless!)
+    // Painting/disasters already uploaded their exact dirty rect inside bakeRegion immediately.
+    if (!forceFullUpload && !this.hasDirtyStaticTiles && visTiles > 45000) {
+      const intervalMs = visTiles > 95000 ? 55 : 32;
+      if (now - this.lastAnimUploadTs < intervalMs) {
+        return;
+      }
+    }
+    this.lastAnimUploadTs = now;
+    this.hasDirtyStaticTiles = false;
+
+    const frame = this.framePixels;
+    const base = this.basePixels;
     const { tiles, variant, fire, lavaTemp } = world;
     const shore = this.shorelineMask;
     const pw = this.pixelW;
@@ -353,12 +526,19 @@ export class WorldPixelRenderer {
     const fireTick = Math.floor(fxTime * 12);
     const lavaTick = Math.floor(fxTime * 4.5);
 
-    for (let y = 0; y < WORLD_H; y++) {
-      const row = y * WORLD_W;
+    const pxStart = x0 * SUB_PIXEL;
+    const pxEnd = (x1 + 1) * SUB_PIXEL;
+
+    for (let y = y0; y <= y1; y++) {
+      const row = y * w;
       const py0 = y * SUB_PIXEL * pw;
       const py1 = (y * SUB_PIXEL + 1) * pw;
 
-      for (let x = 0; x < WORLD_W; x++) {
+      // Fast native memcpy restore strictly for the visible horizontal slice
+      frame.set(base.subarray(py0 + pxStart, py0 + pxEnd), py0 + pxStart);
+      frame.set(base.subarray(py1 + pxStart, py1 + pxEnd), py1 + pxStart);
+
+      for (let x = x0; x <= x1; x++) {
         const idx = row + x;
         const tile = tiles[idx];
         const f = fire[idx];
@@ -367,6 +547,8 @@ export class WorldPixelRenderer {
           tile !== TileType.DEEP_WATER &&
           tile !== TileType.SHALLOW_WATER &&
           tile !== TileType.LAVA &&
+          tile !== TileType.WASTELAND &&
+          tile !== TileType.WHEAT &&
           f === 0
         ) {
           continue;
@@ -415,7 +597,6 @@ export class WorldPixelRenderer {
             }
           }
         } else if (tile === TileType.LAVA) {
-          // Pulsing incandescent magma texture
           const heat = lavaTemp[idx];
           const pulse = (x * 13 + y * 29 + lavaTick * 7 + v) & 15;
           if (heat > 170) {
@@ -429,15 +610,28 @@ export class WorldPixelRenderer {
             frame[py1 + px] = pulse > 10 ? PALETTE.lavaBright : PALETTE.lavaMid;
             frame[py1 + px + 1] = pulse < 2 ? PALETTE.lavaCrust : PALETTE.lavaDeep;
           } else {
-            // Cooling crusted magma veins
             frame[py0 + px] = pulse < 5 ? PALETTE.lavaMid : PALETTE.lavaCrust;
             frame[py0 + px + 1] = PALETTE.lavaDeep;
             frame[py1 + px] = PALETTE.lavaCrust;
             frame[py1 + px + 1] = pulse > 10 ? PALETTE.lavaBright : PALETTE.lavaDeep;
           }
+        } else if (tile === TileType.WASTELAND) {
+          const radHash = (x * 61 + y * 113 + lavaTick * 19 + v) & 127;
+          if (radHash === 0) {
+            frame[py0 + px + 1] = PALETTE.wastelandGlow;
+          } else if (radHash === 17) {
+            frame[py1 + px] = PALETTE.wastelandGlowSoft;
+          }
+        } else if (tile === TileType.WHEAT) {
+          // Gentle golden breeze ripple sweeping across wheat fields
+          const sway = (x + y + waveStep + (v >> 5)) & 15;
+          if (sway === 0) {
+            frame[py0 + px] = PALETTE.wheatGleam;
+          } else if (sway === 1) {
+            frame[py0 + px + 1] = PALETTE.wheatGleam;
+          }
         }
 
-        // Flickering pixel flames rendered directly over burning tiles
         if (f > 0) {
           const flick = (x * 31 + y * 57 + fireTick * 17 + v) & 7;
           if (f > 110) {
@@ -454,6 +648,11 @@ export class WorldPixelRenderer {
       }
     }
 
-    this.bufferCtx.putImageData(this.imgData, 0, 0);
+    // Upload strictly the visible viewport dirty rectangle!
+    const dirtyPxX = x0 * SUB_PIXEL;
+    const dirtyPxY = y0 * SUB_PIXEL;
+    const dirtyPxW = (x1 - x0 + 1) * SUB_PIXEL;
+    const dirtyPxH = (y1 - y0 + 1) * SUB_PIXEL;
+    this.bufferCtx.putImageData(this.imgData, 0, 0, dirtyPxX, dirtyPxY, dirtyPxW, dirtyPxH);
   }
 }

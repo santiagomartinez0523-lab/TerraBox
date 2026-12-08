@@ -1,6 +1,6 @@
 import React from 'react';
 import { Shield, Swords, Users, X } from 'lucide-react';
-import { InspectionData, RACE_LABELS, UnitActivity } from '../engine/types';
+import { InspectionData, RACE_CULTURES, RACE_LABELS, UnitActivity } from '../engine/types';
 
 interface InspectorCardProps {
   data: InspectionData;
@@ -24,6 +24,14 @@ export const InspectorCard: React.FC<InspectorCardProps> = ({
 }) => {
   const hpPercent = data.maxHp > 0 ? Math.max(0, Math.min(100, (data.hp / data.maxHp) * 100)) : 0;
   const atWar = data.enemyNames.length > 0;
+  const roleLabel =
+    data.kind === 'unit'
+      ? data.role === 'soldier'
+        ? data.race === 'elf'
+          ? 'Arquero'
+          : 'Guerrero'
+        : 'Aldeano'
+      : 'Reino';
 
   return (
     <aside
@@ -42,11 +50,14 @@ export const InspectorCard: React.FC<InspectorCardProps> = ({
             <h2 className="font-pixel text-xs text-[#f8d264] truncate">{data.name}</h2>
           </div>
           <div className="mt-1 flex items-center gap-1.5 text-[11px] text-[#9eb2cb]">
-            <span>{data.kind === 'unit' ? (data.role === 'soldier' ? 'Guerrero' : 'Aldeano') : 'Reino'}</span>
+            <span>{roleLabel}</span>
             <span aria-hidden="true">·</span>
             <span>{RACE_LABELS[data.race]}</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono-num">{data.ageYears} años</span>
+          </div>
+          <div className="mt-0.5 text-[10px] text-[#7c94b3] truncate">
+            {RACE_CULTURES[data.race]}
           </div>
         </div>
         <button

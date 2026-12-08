@@ -1,6 +1,50 @@
-export const WORLD_W = 200;
-export const WORLD_H = 140;
-export const SUB_PIXEL = 2; // 2x2 crisp pixel-art sub-pixels per tile (400x280 ImageData)
+export const DEFAULT_WORLD_W = 200;
+export const DEFAULT_WORLD_H = 140;
+export const SUB_PIXEL = 2; // 2x2 crisp pixel-art sub-pixels per tile
+
+export type WorldSizeId = 'normal' | 'large' | 'titanic';
+
+export interface WorldSizeSpec {
+  id: WorldSizeId;
+  label: string;
+  shortLabel: string;
+  width: number;
+  height: number;
+  desc: string;
+}
+
+export const WORLD_SIZES: WorldSizeSpec[] = [
+  {
+    id: 'normal',
+    label: 'Normal',
+    shortLabel: 'Normal',
+    width: 200,
+    height: 140,
+    desc: '200×140',
+  },
+  {
+    id: 'large',
+    label: 'Grande',
+    shortLabel: 'Grande',
+    width: 320,
+    height: 220,
+    desc: '320×220',
+  },
+  {
+    id: 'titanic',
+    label: 'Titánico',
+    shortLabel: 'Titánico',
+    width: 440,
+    height: 300,
+    desc: '440×300',
+  },
+];
+
+export const WORLD_SIZE_MAP: Record<WorldSizeId, WorldSizeSpec> = {
+  normal: WORLD_SIZES[0],
+  large: WORLD_SIZES[1],
+  titanic: WORLD_SIZES[2],
+};
 
 export enum TileType {
   DEEP_WATER = 0,
@@ -13,11 +57,14 @@ export enum TileType {
   SNOW = 7,
   ASH = 8,
   LAVA = 9,
+  WASTELAND = 10,
+  ROAD = 11,
+  WHEAT = 12,
 }
 
 export type ToolbarTab = 'terrain' | 'nature' | 'civ' | 'creatures';
 
-export type RaceId = 'human' | 'orc' | 'elf';
+export type RaceId = 'human' | 'orc' | 'elf' | 'dwarf';
 
 export type CreatureKind = 'zombie' | 'dragon' | 'sheep' | 'wolf';
 
@@ -34,9 +81,13 @@ export type ToolId =
   | 'lava'
   | 'volcano'
   | 'meteor'
+  | 'tsar_bomb'
+  | 'tornado'
+  | 'earthquake'
   | 'spawn_human'
   | 'spawn_orc'
   | 'spawn_elf'
+  | 'spawn_dwarf'
   | 'provoke_war'
   | 'make_peace'
   | 'inspect'
@@ -193,6 +244,36 @@ export const NATURE_TOOLS: ToolSpec[] = [
     swatch: '#ffaa2b',
     isClickStrike: true,
   },
+  {
+    id: 'tsar_bomb',
+    tab: 'nature',
+    label: 'Bomba Zar',
+    shortLabel: 'B. Zar',
+    hint: 'Explosión nuclear colosal · Cráter, hongo y tierra radiactiva',
+    hotkey: '7',
+    swatch: '#a3e635',
+    isClickStrike: true,
+  },
+  {
+    id: 'tornado',
+    tab: 'nature',
+    label: 'Tornado',
+    shortLabel: 'Tornado',
+    hint: 'Remolino errático · Arranca árboles, casas y lanza unidades',
+    hotkey: '8',
+    swatch: '#94a3b8',
+    isClickStrike: true,
+  },
+  {
+    id: 'earthquake',
+    tab: 'nature',
+    label: 'Terremoto',
+    shortLabel: 'Terremoto',
+    hint: 'Falla sísmica en zig-zag · Eleva montañas y hunde terreno',
+    hotkey: '9',
+    swatch: '#d97706',
+    isClickStrike: true,
+  },
 ];
 
 export const CIV_TOOLS: ToolSpec[] = [
@@ -201,7 +282,7 @@ export const CIV_TOOLS: ToolSpec[] = [
     tab: 'civ',
     label: 'Humanos',
     shortLabel: 'Humanos',
-    hint: 'Equilibrados · Casas de madera y piedra',
+    hint: 'Constructores y agricultores · Caminos, trigo, castillos y torres',
     hotkey: '1',
     swatch: '#4b91f1',
     isClickStrike: true,
@@ -211,7 +292,7 @@ export const CIV_TOOLS: ToolSpec[] = [
     tab: 'civ',
     label: 'Orcos',
     shortLabel: 'Orcos',
-    hint: 'Fuertes en combate · Choza rústica',
+    hint: 'Guerreros y conquistadores · Tótems, cuarteles y ferocidad',
     hotkey: '2',
     swatch: '#6cb83f',
     isClickStrike: true,
@@ -221,9 +302,19 @@ export const CIV_TOOLS: ToolSpec[] = [
     tab: 'civ',
     label: 'Elfos',
     shortLabel: 'Elfos',
-    hint: 'Rápidos · Aman los bosques',
+    hint: 'Guardianes del bosque · Plantan árboles, arqueros y amigos de lobos',
     hotkey: '3',
     swatch: '#34d399',
+    isClickStrike: true,
+  },
+  {
+    id: 'spawn_dwarf',
+    tab: 'civ',
+    label: 'Enanos',
+    shortLabel: 'Enanos',
+    hint: 'Mineros y arquitectos · Ciudades de piedra, forjas, estatuas y armadura',
+    hotkey: '4',
+    swatch: '#d97706',
     isClickStrike: true,
   },
   {
@@ -232,7 +323,7 @@ export const CIV_TOOLS: ToolSpec[] = [
     label: 'Provocar Guerra',
     shortLabel: 'Guerra',
     hint: 'Haz clic en un reino para declarar guerra',
-    hotkey: '4',
+    hotkey: '5',
     swatch: '#ef4444',
     isClickStrike: true,
   },
@@ -242,7 +333,7 @@ export const CIV_TOOLS: ToolSpec[] = [
     label: 'Paz',
     shortLabel: 'Paz',
     hint: 'Firma la paz en un reino o en todo el mundo',
-    hotkey: '5',
+    hotkey: '6',
     swatch: '#f8d264',
     isClickStrike: true,
   },
@@ -252,7 +343,7 @@ export const CIV_TOOLS: ToolSpec[] = [
     label: 'Inspector',
     shortLabel: 'Inspector',
     hint: 'Haz clic en un habitante o reino para inspeccionar',
-    hotkey: '6',
+    hotkey: '7',
     swatch: '#a5b4fc',
     isClickStrike: true,
   },
@@ -319,12 +410,23 @@ export const TILE_NAMES: Record<TileType, string> = {
   [TileType.SNOW]: 'Nieve',
   [TileType.ASH]: 'Tierra quemada',
   [TileType.LAVA]: 'Lava',
+  [TileType.WASTELAND]: 'Tierra radiactiva',
+  [TileType.ROAD]: 'Camino empedrado',
+  [TileType.WHEAT]: 'Campo de trigo',
 };
 
 export const RACE_LABELS: Record<RaceId, string> = {
   human: 'Humanos',
   orc: 'Orcos',
   elf: 'Elfos',
+  dwarf: 'Enanos',
+};
+
+export const RACE_CULTURES: Record<RaceId, string> = {
+  human: 'Constructores y Agricultores',
+  orc: 'Guerreros y Conquistadores',
+  elf: 'Guardianes del Bosque',
+  dwarf: 'Mineros y Arquitectos',
 };
 
 export interface VolcanoVent {
@@ -359,8 +461,19 @@ export interface WorldEntity {
   facing: 1 | -1;
   attackCooldown: number;
   hitFlash: number;
+  armor?: number; // 0..0.6 damage reduction fraction (Dwarves have high armor)
   boardBoatId?: number;
 }
+
+export type BuildingKind =
+  | 'house'
+  | 'hall'
+  | 'castle'
+  | 'watchtower'
+  | 'barracks'
+  | 'totem'
+  | 'forge'
+  | 'statue';
 
 export interface House {
   id: number;
@@ -368,10 +481,32 @@ export interface House {
   race: RaceId;
   x: number; // integer tile coord
   y: number;
-  level: 1 | 2;
+  level: 1 | 2 | 3; // 1 = Choza, 2 = Casa / Ayuntamiento, 3 = Mansión / Castillo
+  kind?: BuildingKind;
+  age?: number; // seconds alive for visual city evolution
   hp: number;
   maxHp: number;
   birthTimer: number;
+  attackCooldown?: number; // Watchtower bow cooldown
+  sparkTimer?: number; // Forge sparks / Orc campfire embers
+}
+
+export interface ArrowProjectile {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  startX: number;
+  startY: number;
+  targetX: number;
+  targetY: number;
+  life: number;
+  maxLife: number;
+  color: string;
+  damage: number;
+  attackerKingdomId: number;
+  targetKind: 'unit' | 'creature';
+  targetId: number;
 }
 
 export interface Port {
@@ -480,6 +615,7 @@ export interface WorldData {
   creatures: Creature[];
   seed: number;
   preset: WorldPreset;
+  sizeId: WorldSizeId;
 }
 
 export interface InspectionData {
@@ -524,5 +660,8 @@ export interface HudSnapshot {
   fireCount: number;
   totalPopulation: number;
   kingdomCount: number;
+  worldWidth: number;
+  worldHeight: number;
+  worldSizeId: WorldSizeId;
   inspection: InspectionData | null;
 }

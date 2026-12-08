@@ -8,7 +8,9 @@ import {
   TERRAIN_TOOLS,
   ToolbarTab,
   ToolId,
+  WORLD_SIZES,
   WorldPreset,
+  WorldSizeId,
 } from '../engine/types';
 import { PresetPreviewIcon, ToolPixelIcon, WorldGlobeIcon } from './PixelIcons';
 
@@ -17,10 +19,11 @@ interface BottomToolbarProps {
   activeTool: ToolId;
   activeBrushSize: BrushSizeId;
   currentPreset: WorldPreset;
+  currentSize: WorldSizeId;
   onSelectTab: (tab: ToolbarTab) => void;
   onSelectTool: (tool: ToolId) => void;
   onSelectBrushSize: (size: BrushSizeId) => void;
-  onGenerateWorld: (preset: WorldPreset) => void;
+  onGenerateWorld: (preset: WorldPreset, size: WorldSizeId) => void;
 }
 
 const PRESET_OPTIONS: Array<{ id: WorldPreset; label: string; desc: string }> = [
@@ -34,14 +37,22 @@ export const BottomToolbar: React.FC<BottomToolbarProps> = ({
   activeTool,
   activeBrushSize,
   currentPreset,
+  currentSize,
   onSelectTab,
   onSelectTool,
   onSelectBrushSize,
   onGenerateWorld,
 }) => {
   const [worldMenuOpen, setWorldMenuOpen] = useState(false);
+  const [pendingSize, setPendingSize] = useState<WorldSizeId>(currentSize);
   const menuRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (worldMenuOpen) {
+      setPendingSize(currentSize);
+    }
+  }, [worldMenuOpen, currentSize]);
 
   useEffect(() => {
     if (!worldMenuOpen) return;
@@ -71,28 +82,62 @@ export const BottomToolbar: React.FC<BottomToolbarProps> = ({
   return (
     <div className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex flex-col items-center px-3 pb-3">
       <div className="pointer-events-auto relative flex max-w-full flex-col items-center">
-        {/* Upward "Nuevo Mundo" preset selector popover */}
+        {/* Upward "Nuevo Mundo" size & preset selector popover */}
         {worldMenuOpen && (
           <div
             ref={menuRef}
-            className="pixel-panel mb-2.5 w-[310px] sm:w-[348px] p-3"
+            className="pixel-panel mb-2.5 w-[328px] sm:w-[364px] p-3"
             role="dialog"
             aria-label="Generar nuevo mundo"
           >
             <div className="mb-2.5 flex items-center justify-between border-b-2 border-[#0c111a] pb-2">
               <span className="font-pixel text-xs text-[#f8d264]">Nuevo Mundo</span>
-              <span className="text-[11px] text-[#8a9cb5]">Elige forma del mapa</span>
+              <span className="text-[11px] text-[#8a9cb5]">Tamaño y forma</span>
             </div>
 
+            {/* World Size Selector */}
+            <div className="mb-3">
+              <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold text-[#9cb0c9]">
+                <span>1. Tamaño del mapa</span>
+                <span className="font-mono-num text-[#7c94b3]">
+                  {WORLD_SIZES.find((s) => s.id === pendingSize)?.desc}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {WORLD_SIZES.map((sz) => {
+                  const active = pendingSize === sz.id;
+                  return (
+                    <button
+                      key={sz.id}
+                      type="button"
+                      onClick={() => setPendingSize(sz.id)}
+                      className={`flex flex-col items-center justify-center gap-0.5 px-1.5 py-1.5 cursor-pointer ${
+                        active ? 'pixel-btn-active text-[#f8d264]' : 'pixel-btn text-[#c8d5e6]'
+                      }`}
+                    >
+                      <span className="font-pixel text-[9px] whitespace-nowrap">{sz.label}</span>
+                      <span className="font-mono-num text-[9px] text-[#8ea5c2]">
+                        {sz.width}×{sz.height}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* World Shape Presets */}
+            <div className="mb-1.5 text-[10px] font-semibold text-[#9cb0c9]">
+              2. Elige forma para generar
+            </div>
             <div className="flex flex-col gap-1.5">
               {PRESET_OPTIONS.map((opt) => {
-                const isCurrent = currentPreset === opt.id;
+                const isCurrent = currentPreset === opt.id && currentSize === pendingSize;
                 return (
                   <button
                     key={opt.id}
                     type="button"
                     onClick={() => {
-                      onGenerateWorld(opt.id);
+                      onGenerateWorld(opt.id, pendingSize);
                       setWorldMenuOpen(false);
                     }}
                     className={`flex w-full items-center gap-3 px-2.5 py-2 text-left cursor-pointer ${
@@ -107,7 +152,9 @@ export const BottomToolbar: React.FC<BottomToolbarProps> = ({
                         {opt.label}
                       </div>
                       <div className="text-[11px] text-[#9bb0c9] truncate mt-0.5">
-                        {opt.desc}
+                        {opt.id === 'continent' && pendingSize !== 'normal'
+                          ? 'Múltiples continentes, mares y cordilleras'
+                          : opt.desc}
                       </div>
                     </div>
                   </button>
@@ -286,7 +333,7 @@ export const BottomToolbar: React.FC<BottomToolbarProps> = ({
 
         {/* Subtle flat control hint below dock on larger screens */}
         <p className="mt-1.5 hidden md:block text-[11px] text-[#99afc9]/85 tracking-wide drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)]">
-          Rueda: Zoom · Clic Der. / Espacio / WASD: Mover · Tab: Pestaña · B: Fronteras · 1–6: Poderes
+          Rueda: Zoom · Clic Der. / Espacio / WASD: Mover · Tab: Pestaña · B: Fronteras · 1–9: Poderes
         </p>
       </div>
     </div>

@@ -4,8 +4,6 @@ import {
   Creature,
   CreatureKind,
   TileType,
-  WORLD_H,
-  WORLD_W,
   WorldData,
   WorldEntity,
 } from './types';
@@ -187,12 +185,12 @@ export class CreatureSimulation {
       if (i > 0 && spreadRadius > 0) {
         const a = Math.random() * Math.PI * 2;
         const r = Math.random() * Math.min(spreadRadius, 5.5);
-        sx = Math.max(2, Math.min(WORLD_W - 3, Math.round(cx + Math.cos(a) * r)));
-        sy = Math.max(2, Math.min(WORLD_H - 3, Math.round(cy + Math.sin(a) * r)));
+        sx = Math.max(2, Math.min(world.width - 3, Math.round(cx + Math.cos(a) * r)));
+        sy = Math.max(2, Math.min(world.height - 3, Math.round(cy + Math.sin(a) * r)));
       }
 
       if (kind !== 'dragon') {
-        const tile = world.tiles[sy * WORLD_W + sx] as TileType;
+        const tile = world.tiles[sy * world.width + sx] as TileType;
         if (!isHabitableLand(tile)) continue;
       }
 
@@ -238,8 +236,8 @@ export class CreatureSimulation {
         c.animPhase += dt * 7.2;
       }
       if (Math.abs(c.vx) > 0.05 || Math.abs(c.vy) > 0.05) {
-        c.x = Math.max(2, Math.min(WORLD_W - 3, c.x + c.vx * dt));
-        c.y = Math.max(2, Math.min(WORLD_H - 3, c.y + c.vy * dt));
+        c.x = Math.max(2, Math.min(world.width - 3, c.x + c.vx * dt));
+        c.y = Math.max(2, Math.min(world.height - 3, c.y + c.vy * dt));
         const damp = Math.exp(-8 * dt);
         c.vx *= damp;
         c.vy *= damp;
@@ -271,9 +269,9 @@ export class CreatureSimulation {
 
       // Ground creature environmental hazards (dragons fly high & are immune to fire/lava/water!)
       if (c.kind !== 'dragon') {
-        const tx = Math.max(0, Math.min(WORLD_W - 1, Math.floor(c.x)));
-        const ty = Math.max(0, Math.min(WORLD_H - 1, Math.floor(c.y)));
-        const idx = ty * WORLD_W + tx;
+        const tx = Math.max(0, Math.min(world.width - 1, Math.floor(c.x)));
+        const ty = Math.max(0, Math.min(world.height - 1, Math.floor(c.y)));
+        const idx = ty * world.width + tx;
         const tile = tiles[idx] as TileType;
 
         if (tile === TileType.LAVA) {
@@ -338,7 +336,8 @@ export class CreatureSimulation {
       if (dist <= 1.85) {
         if (z.attackCooldown <= 0) {
           z.attackCooldown = 0.85;
-          prey.hp -= z.damage;
+          const armorScale = 1 - (prey.armor ?? 0);
+          prey.hp -= z.damage * armorScale;
           prey.hitFlash = 1;
           const push = dist > 0.01 ? 4.2 / dist : 2;
           prey.vx += dx * push;
@@ -389,8 +388,8 @@ export class CreatureSimulation {
       z.aiTimer = 2.4 + Math.random() * 2.2;
       const a = Math.random() * Math.PI * 2;
       const r = 4 + Math.random() * 10;
-      z.targetX = Math.max(2, Math.min(WORLD_W - 3, z.x + Math.cos(a) * r));
-      z.targetY = Math.max(2, Math.min(WORLD_H - 3, z.y + Math.sin(a) * r));
+      z.targetX = Math.max(2, Math.min(world.width - 3, z.x + Math.cos(a) * r));
+      z.targetY = Math.max(2, Math.min(world.height - 3, z.y + Math.sin(a) * r));
     }
 
     this.moveGroundCreature(world, z, z.targetX, z.targetY, dt, false);
@@ -414,22 +413,22 @@ export class CreatureSimulation {
       // 65% chance to swoop toward a village house if any exist
       if (world.houses.length > 0 && Math.random() < 0.65) {
         const h = world.houses[Math.floor(Math.random() * world.houses.length)];
-        d.targetX = Math.max(6, Math.min(WORLD_W - 6, h.x + 0.5 + (Math.random() - 0.5) * 10));
-        d.targetY = Math.max(6, Math.min(WORLD_H - 6, h.y + 0.5 + (Math.random() - 0.5) * 10));
+        d.targetX = Math.max(6, Math.min(world.width - 6, h.x + 0.5 + (Math.random() - 0.5) * 10));
+        d.targetY = Math.max(6, Math.min(world.height - 6, h.y + 0.5 + (Math.random() - 0.5) * 10));
         picked = true;
       } else if (world.entities.length > 0 && Math.random() < 0.55) {
         const u = world.entities[Math.floor(Math.random() * world.entities.length)];
-        d.targetX = Math.max(6, Math.min(WORLD_W - 6, u.x + (Math.random() - 0.5) * 8));
-        d.targetY = Math.max(6, Math.min(WORLD_H - 6, u.y + (Math.random() - 0.5) * 8));
+        d.targetX = Math.max(6, Math.min(world.width - 6, u.x + (Math.random() - 0.5) * 8));
+        d.targetY = Math.max(6, Math.min(world.height - 6, u.y + (Math.random() - 0.5) * 8));
         picked = true;
       }
 
       if (!picked) {
         // Sample random forest/land patrol coordinate
         for (let attempt = 0; attempt < 8; attempt++) {
-          const rx = 10 + Math.random() * (WORLD_W - 20);
-          const ry = 10 + Math.random() * (WORLD_H - 20);
-          const t = world.tiles[Math.floor(ry) * WORLD_W + Math.floor(rx)] as TileType;
+          const rx = 10 + Math.random() * (world.width - 20);
+          const ry = 10 + Math.random() * (world.height - 20);
+          const t = world.tiles[Math.floor(ry) * world.width + Math.floor(rx)] as TileType;
           if (t === TileType.FOREST || t === TileType.GRASS || attempt === 7) {
             d.targetX = rx;
             d.targetY = ry;
@@ -446,8 +445,8 @@ export class CreatureSimulation {
     if (dist > 0.2) {
       if (Math.abs(dx) > 0.1) d.facing = dx > 0 ? 1 : -1;
       const step = Math.min(dist, d.speed * dt);
-      d.x = Math.max(4, Math.min(WORLD_W - 4, d.x + (dx / dist) * step));
-      d.y = Math.max(4, Math.min(WORLD_H - 4, d.y + (dy / dist) * step));
+      d.x = Math.max(4, Math.min(world.width - 4, d.x + (dx / dist) * step));
+      d.y = Math.max(4, Math.min(world.height - 4, d.y + (dy / dist) * step));
     }
 
     // 3. Emit continuous fiery particles while breathing
@@ -471,11 +470,12 @@ export class CreatureSimulation {
         cb.onIgniteArea(Math.floor(flameTarget.x), Math.floor(flameTarget.y), 3.3);
         cb.onDragonFireStream(d.x + d.facing * 2.2, d.y - 1.2, flameTarget.x, flameTarget.y);
 
-        // Scorch nearby houses
+        // Scorch nearby houses (Dwarf stone buildings are heavily fire-resistant!)
         for (let i = world.houses.length - 1; i >= 0; i--) {
           const h = world.houses[i];
           if (Math.hypot(h.x + 0.5 - flameTarget.x, h.y + 0.5 - flameTarget.y) <= 4.2) {
-            h.hp -= 44;
+            const fireResist = h.race === 'dwarf' ? 0.35 : 1.0;
+            h.hp -= 44 * fireResist;
             cb.onCombatSparks(h.x + 0.5, h.y + 0.5, '#ff731d', '#ffe066');
             if (h.hp <= 0) {
               world.houses.splice(i, 1);
@@ -484,12 +484,13 @@ export class CreatureSimulation {
           }
         }
 
-        // Scorch nearby units
+        // Scorch nearby units (armor reduces incoming fire damage)
         for (let i = world.entities.length - 1; i >= 0; i--) {
           const u = world.entities[i];
           const ud = Math.hypot(u.x - flameTarget.x, u.y - flameTarget.y);
           if (ud <= 4.4) {
-            u.hp -= d.damage * (1 - ud / 6.5);
+            const armorScale = 1 - (u.armor ?? 0) * 0.7;
+            u.hp -= d.damage * (1 - ud / 6.5) * armorScale;
             u.hitFlash = 1;
             if (u.hp <= 0) {
               world.entities.splice(i, 1);
@@ -539,9 +540,9 @@ export class CreatureSimulation {
     }
 
     // Priority 3: Lush forest or grassy land directly below/ahead
-    const aheadX = Math.max(2, Math.min(WORLD_W - 3, Math.floor(d.x + d.facing * 5)));
-    const aheadY = Math.max(2, Math.min(WORLD_H - 3, Math.floor(d.y + 2)));
-    const tile = world.tiles[aheadY * WORLD_W + aheadX] as TileType;
+    const aheadX = Math.max(2, Math.min(world.width - 3, Math.floor(d.x + d.facing * 5)));
+    const aheadY = Math.max(2, Math.min(world.height - 3, Math.floor(d.y + 2)));
+    const tile = world.tiles[aheadY * world.width + aheadX] as TileType;
     if (tile === TileType.FOREST || (tile === TileType.GRASS && Math.random() < 0.35)) {
       return { x: aheadX + 0.5, y: aheadY + 0.5 };
     }
@@ -567,8 +568,8 @@ export class CreatureSimulation {
       const fx = s.x - threat.x;
       const fy = s.y - threat.y;
       const flen = Math.hypot(fx, fy) || 1;
-      const fleeX = Math.max(2, Math.min(WORLD_W - 3, s.x + (fx / flen) * 7));
-      const fleeY = Math.max(2, Math.min(WORLD_H - 3, s.y + (fy / flen) * 7));
+      const fleeX = Math.max(2, Math.min(world.width - 3, s.x + (fx / flen) * 7));
+      const fleeY = Math.max(2, Math.min(world.height - 3, s.y + (fy / flen) * 7));
       this.moveGroundCreature(world, s, fleeX, fleeY, dt * 1.45, false);
       return;
     }
@@ -578,7 +579,7 @@ export class CreatureSimulation {
       s.specialTimer = 20 + Math.random() * 12;
       const tx = Math.floor(s.x);
       const ty = Math.floor(s.y);
-      const tile = world.tiles[ty * WORLD_W + tx] as TileType;
+      const tile = world.tiles[ty * world.width + tx] as TileType;
       if (
         (tile === TileType.GRASS || tile === TileType.FOREST) &&
         world.creatures.length < MAX_CREATURES &&
@@ -590,8 +591,8 @@ export class CreatureSimulation {
         if (hasMate) {
           const lamb = this.createCreature(
             'sheep',
-            Math.max(2, Math.min(WORLD_W - 3, s.x + (Math.random() - 0.5) * 2)),
-            Math.max(2, Math.min(WORLD_H - 3, s.y + (Math.random() - 0.5) * 2))
+            Math.max(2, Math.min(world.width - 3, s.x + (Math.random() - 0.5) * 2)),
+            Math.max(2, Math.min(world.height - 3, s.y + (Math.random() - 0.5) * 2))
           );
           world.creatures.push(lamb);
         }
@@ -610,9 +611,9 @@ export class CreatureSimulation {
         for (let attempt = 0; attempt < 6; attempt++) {
           const a = Math.random() * Math.PI * 2;
           const r = 2 + Math.random() * 6.5;
-          const nx = Math.max(2, Math.min(WORLD_W - 3, s.x + Math.cos(a) * r));
-          const ny = Math.max(2, Math.min(WORLD_H - 3, s.y + Math.sin(a) * r));
-          const nt = world.tiles[Math.floor(ny) * WORLD_W + Math.floor(nx)] as TileType;
+          const nx = Math.max(2, Math.min(world.width - 3, s.x + Math.cos(a) * r));
+          const ny = Math.max(2, Math.min(world.height - 3, s.y + Math.sin(a) * r));
+          const nt = world.tiles[Math.floor(ny) * world.width + Math.floor(nx)] as TileType;
           if (nt === TileType.GRASS || nt === TileType.SOIL || nt === TileType.FOREST) {
             s.targetX = nx;
             s.targetY = ny;
@@ -670,12 +671,13 @@ export class CreatureSimulation {
       return false;
     }
 
-    // 2. Otherwise occasionally prowl near small villages & lone villagers (within 22 tiles)
+    // 2. Otherwise occasionally prowl near small villages & lone villagers (within 20 tiles)
+    // Wildlife (wolves) are completely peaceful with Elves!
     let villagerPrey: WorldEntity | null = null;
     let bestUnitD = 20;
     for (let i = 0; i < world.entities.length; i++) {
       const u = world.entities[i];
-      if (u.hp <= 0) continue;
+      if (u.hp <= 0 || u.race === 'elf') continue;
       // Wolves prefer lone villagers or small settlements over heavily guarded capitals
       const k = world.kingdoms.find((kg) => kg.id === u.kingdomId);
       if (k && k.population > 14 && u.role === 'soldier') continue;
@@ -695,7 +697,8 @@ export class CreatureSimulation {
       if (dist <= 1.75) {
         if (w.attackCooldown <= 0) {
           w.attackCooldown = 0.82;
-          villagerPrey.hp -= w.damage * 0.85;
+          const armorScale = 1 - (villagerPrey.armor ?? 0);
+          villagerPrey.hp -= w.damage * 0.85 * armorScale;
           villagerPrey.hitFlash = 1;
           cb.onCombatSparks(villagerPrey.x, villagerPrey.y, '#94a3b8', '#ef4444');
           if (villagerPrey.hp <= 0) {
@@ -717,8 +720,8 @@ export class CreatureSimulation {
       w.aiTimer = 2.0 + Math.random() * 2.4;
       const a = Math.random() * Math.PI * 2;
       const r = 5 + Math.random() * 12;
-      w.targetX = Math.max(2, Math.min(WORLD_W - 3, w.x + Math.cos(a) * r));
-      w.targetY = Math.max(2, Math.min(WORLD_H - 3, w.y + Math.sin(a) * r));
+      w.targetX = Math.max(2, Math.min(world.width - 3, w.x + Math.cos(a) * r));
+      w.targetY = Math.max(2, Math.min(world.height - 3, w.y + Math.sin(a) * r));
     }
 
     this.moveGroundCreature(world, w, w.targetX, w.targetY, dt * 0.72, false);
@@ -741,20 +744,20 @@ export class CreatureSimulation {
     if (Math.abs(dx) > 0.05) c.facing = dx > 0 ? 1 : -1;
 
     const step = Math.min(dist, c.speed * dt);
-    const nx = Math.max(1, Math.min(WORLD_W - 2, c.x + (dx / dist) * step));
-    const ny = Math.max(1, Math.min(WORLD_H - 2, c.y + (dy / dist) * step));
-    const nTile = world.tiles[Math.floor(ny) * WORLD_W + Math.floor(nx)] as TileType;
+    const nx = Math.max(1, Math.min(world.width - 2, c.x + (dx / dist) * step));
+    const ny = Math.max(1, Math.min(world.height - 2, c.y + (dy / dist) * step));
+    const nTile = world.tiles[Math.floor(ny) * world.width + Math.floor(nx)] as TileType;
 
     if (isWalkable(nTile, allowShallowWade)) {
       c.x = nx;
       c.y = ny;
       c.animPhase += dt * c.speed * 2.5;
     } else {
-      const tryX = Math.max(1, Math.min(WORLD_W - 2, c.x + Math.sign(dx) * step));
-      const tryY = Math.max(1, Math.min(WORLD_H - 2, c.y + Math.sign(dy) * step));
+      const tryX = Math.max(1, Math.min(world.width - 2, c.x + Math.sign(dx) * step));
+      const tryY = Math.max(1, Math.min(world.height - 2, c.y + Math.sign(dy) * step));
       if (
         isWalkable(
-          world.tiles[Math.floor(c.y) * WORLD_W + Math.floor(tryX)] as TileType,
+          world.tiles[Math.floor(c.y) * world.width + Math.floor(tryX)] as TileType,
           allowShallowWade
         )
       ) {
@@ -762,7 +765,7 @@ export class CreatureSimulation {
         c.animPhase += dt * c.speed * 2.1;
       } else if (
         isWalkable(
-          world.tiles[Math.floor(tryY) * WORLD_W + Math.floor(c.x)] as TileType,
+          world.tiles[Math.floor(tryY) * world.width + Math.floor(c.x)] as TileType,
           allowShallowWade
         )
       ) {

@@ -11,14 +11,13 @@ import {
 import { soundEngine } from './sound';
 import {
   Boat,
+  BuildingKind,
   House,
   InspectionData,
   Kingdom,
   Port,
   RaceId,
   TileType,
-  WORLD_H,
-  WORLD_W,
   WorldData,
   WorldEntity,
 } from './types';
@@ -32,6 +31,18 @@ export interface CivCallbacks {
   onWaterSplash: (x: number, y: number, count?: number) => void;
   onDiplomacyWave: (x: number, y: number, color: string, maxR: number) => void;
   onBannerEvent: (text: string, accent: string) => void;
+  onFireArrow: (
+    sx: number,
+    sy: number,
+    tx: number,
+    ty: number,
+    color: string,
+    damage: number,
+    attackerKingdomId: number,
+    targetKind: 'unit' | 'creature',
+    targetId: number
+  ) => void;
+  onForgeSparks: (x: number, y: number, isCampfire?: boolean) => void;
 }
 
 const KINGDOM_PALETTE: Array<{ hex: string; rgb: [number, number, number] }> = [
@@ -53,31 +64,35 @@ const KINGDOM_PREFIX: Record<RaceId, string[]> = {
   human: ['Valen', 'Aethel', 'Sol', 'Elder', 'Cor', 'Mar', 'Ald', 'Nord', 'Vyr', 'Cal'],
   orc: ['Krag', 'Gor', 'Zul', 'Mok', 'Drek', 'Uruk', 'Thok', 'Brak', 'Grom', 'Skar'],
   elf: ['Syl', 'Loth', 'Ael', 'Mir', 'Elen', 'Thal', 'Vael', 'Fae', 'Cael', 'Lyra'],
+  dwarf: ['Khaz', 'Dur', 'Thor', 'Barak', 'Karaz', 'Grim', 'Iron', 'Bryn', 'Krag', 'Norn'],
 };
 
 const KINGDOM_SUFFIX: Record<RaceId, string[]> = {
   human: ['oria', 'gard', 'ia', 'heim', 'mar', 'land', 'hold', 'crest', 'vale', 'reach'],
   orc: ["'Thul", 'rak', 'maw', 'gor', 'grim', 'fang', 'ash', 'kosh', 'gath', 'skull'],
   elf: ['varis', 'alor', 'indra', 'wood', 'dell', 'wyn', 'thas', 'sari', 'veil', 'glade'],
+  dwarf: ['dum', 'hold', 'deep', 'forge', 'delve', 'peak', 'anvil', 'heim', 'hall', 'crag'],
 };
 
 const UNIT_NAMES: Record<RaceId, string[]> = {
   human: ['Alaric', 'Elena', 'Rowan', 'Lyra', 'Gideon', 'Clara', 'Bram', 'Mira', 'Cedric', 'Nora', 'Toren', 'Vera'],
   orc: ['Grom', 'Ugra', 'Korg', 'Zara', 'Thokk', 'Morg', 'Ruk', 'Vex', 'Drak', 'Brug', 'Skag', 'Nok'],
   elf: ['Aelar', 'Sylva', 'Faelan', 'Lirael', 'Theron', 'Elowen', 'Caelum', 'Nia', 'Vaelen', 'Aira', 'Orin', 'Sera'],
+  dwarf: ['Thorin', 'Balin', 'Dwalin', 'Brog', 'Helga', 'Durin', 'Gimli', 'Astrid', 'Bori', 'Kili', 'Thrain', 'Runa'],
 };
 
 const RACE_STATS: Record<
   RaceId,
-  { hp: number; damage: number; speed: number; soldierRatio: number; woodCost: number }
+  { hp: number; damage: number; speed: number; soldierRatio: number; woodCost: number; armor: number }
 > = {
-  human: { hp: 100, damage: 14, speed: 5.8, soldierRatio: 0.45, woodCost: 18 },
-  orc: { hp: 145, damage: 23, speed: 5.1, soldierRatio: 0.58, woodCost: 16 },
-  elf: { hp: 92, damage: 16, speed: 7.5, soldierRatio: 0.42, woodCost: 16 },
+  human: { hp: 105, damage: 14, speed: 5.9, soldierRatio: 0.45, woodCost: 17, armor: 0.08 },
+  orc: { hp: 175, damage: 27, speed: 5.3, soldierRatio: 0.68, woodCost: 15, armor: 0.12 },
+  elf: { hp: 94, damage: 16, speed: 7.6, soldierRatio: 0.46, woodCost: 16, armor: 0.05 },
+  dwarf: { hp: 155, damage: 19, speed: 4.8, soldierRatio: 0.5, woodCost: 17, armor: 0.36 },
 };
 
-const MAX_WORLD_UNITS = 320;
-const MAX_HOUSES_PER_KINGDOM = 22;
+const MAX_WORLD_UNITS = 340;
+const MAX_HOUSES_PER_KINGDOM = 24;
 const MAX_PORTS_PER_KINGDOM = 2;
 const PORT_WOOD_COST = 18;
 const BOAT_WOOD_COST = 14;
@@ -89,12 +104,20 @@ export function isHabitableLand(tile: TileType): boolean {
     tile === TileType.SOIL ||
     tile === TileType.FOREST ||
     tile === TileType.SAND ||
-    tile === TileType.ASH
+    tile === TileType.ASH ||
+    tile === TileType.ROAD ||
+    tile === TileType.WHEAT
   );
 }
 
 export function isFertileFoundingLand(tile: TileType): boolean {
-  return tile === TileType.GRASS || tile === TileType.SOIL || tile === TileType.FOREST;
+  return (
+    tile === TileType.GRASS ||
+    tile === TileType.SOIL ||
+    tile === TileType.FOREST ||
+    tile === TileType.ROAD ||
+    tile === TileType.WHEAT
+  );
 }
 
 export function isWalkable(tile: TileType, allowShallowWade = false): boolean {
@@ -115,8 +138,16 @@ export class CivSimulation {
   private houseAccum = 0;
   private portAccum = 0;
   private islandRefreshAccum = 0;
-  private islandMap = new Uint16Array(WORLD_W * WORLD_H);
+  private islandMap = new Uint16Array(200 * 140);
   private islandDirty = true;
+
+  private ensureIslandMapSize(world: WorldData): void {
+    const needed = world.width * world.height;
+    if (this.islandMap.length !== needed) {
+      this.islandMap = new Uint16Array(needed);
+      this.islandDirty = true;
+    }
+  }
 
   public reset(): void {
     this.nextKingdomId = 1;
@@ -203,7 +234,8 @@ export class CivSimulation {
     cb: CivCallbacks
   ): number {
     let spawned = 0;
-    const pitch = race === 'human' ? 500 : race === 'orc' ? 320 : 640;
+    const pitch =
+      race === 'human' ? 500 : race === 'orc' ? 320 : race === 'elf' ? 640 : 275;
 
     for (let i = 0; i < count; i++) {
       if (world.entities.length >= MAX_WORLD_UNITS) break;
@@ -213,13 +245,14 @@ export class CivSimulation {
       if (i > 0 && spreadRadius > 0) {
         const a = Math.random() * Math.PI * 2;
         const r = Math.random() * Math.min(spreadRadius, 5.5);
-        sx = Math.max(1, Math.min(WORLD_W - 2, Math.round(cx + Math.cos(a) * r)));
-        sy = Math.max(1, Math.min(WORLD_H - 2, Math.round(cy + Math.sin(a) * r)));
+        sx = Math.max(1, Math.min(world.width - 2, Math.round(cx + Math.cos(a) * r)));
+        sy = Math.max(1, Math.min(world.height - 2, Math.round(cy + Math.sin(a) * r)));
       }
 
-      const idx = sy * WORLD_W + sx;
+      const idx = sy * world.width + sx;
       const tile = world.tiles[idx] as TileType;
-      if (!isHabitableLand(tile)) continue;
+      // Dwarves can also be spawned right on mountain foothills (nudged to adjacent land if needed)
+      if (!isHabitableLand(tile) && !(race === 'dwarf' && tile === TileType.MOUNTAIN)) continue;
 
       // Determine kingdom: join nearby friendly same-race kingdom, or found a new one!
       let kingdom = this.findNearestFriendlyKingdom(world, race, sx, sy, 16);
@@ -267,8 +300,8 @@ export class CivSimulation {
       for (let dx = -3; dx <= 3; dx++) {
         const x = cx + dx;
         const y = cy + dy;
-        if (x < 0 || x >= WORLD_W || y < 0 || y >= WORLD_H) continue;
-        if (isFertileFoundingLand(world.tiles[y * WORLD_W + x] as TileType)) return true;
+        if (x < 0 || x >= world.width || y < 0 || y >= world.height) continue;
+        if (isFertileFoundingLand(world.tiles[y * world.width + x] as TileType)) return true;
       }
     }
     return false;
@@ -283,7 +316,7 @@ export class CivSimulation {
   ): Kingdom | undefined {
     let best: Kingdom | undefined;
     let bestDist = maxDist;
-    const tileOwner = world.territory[y * WORLD_W + x];
+    const tileOwner = world.territory[y * world.width + x];
     if (tileOwner > 0) {
       const k = this.getKingdom(world, tileOwner);
       if (k && k.race === race) return k;
@@ -337,6 +370,17 @@ export class CivSimulation {
       if (id === 0) return undefined;
     }
 
+    // Dwarves prefer anchoring their capital right beside nearby mountains if available!
+    let capX = cx;
+    let capY = cy;
+    if (race === 'dwarf') {
+      const mtnSite = this.findNearestMountainFoothill(world, cx, cy, 8);
+      if (mtnSite) {
+        capX = mtnSite.x;
+        capY = mtnSite.y;
+      }
+    }
+
     const col = this.pickKingdomColor(world);
     const kingdom: Kingdom = {
       id,
@@ -344,12 +388,12 @@ export class CivSimulation {
       race,
       color: col.hex,
       rgb: col.rgb,
-      capitalX: cx,
-      capitalY: cy,
-      centerX: cx,
-      centerY: cy,
+      capitalX: capX,
+      capitalY: capY,
+      centerX: capX,
+      centerY: capY,
       foundedYear: Math.floor(currentYear),
-      wood: 12,
+      wood: 14,
       population: 0,
       soldiers: 0,
       houseCount: 0,
@@ -358,19 +402,33 @@ export class CivSimulation {
       hasBuiltPort: false,
       territoryCount: 0,
       enemies: [],
-      warCooldown: 8,
+      warCooldown: race === 'orc' ? 4 : 8,
     };
 
     world.kingdoms.push(kingdom);
 
     // Claim initial circular territory
-    this.claimTerritory(world, kingdom.id, cx, cy, 7.2, false, cb);
+    this.claimTerritory(world, kingdom.id, capX, capY, 7.4, false, cb);
 
     // Build starter Town Hall (level 2)
-    this.placeHouse(world, kingdom, cx, cy, 2, cb);
+    this.placeHouse(world, kingdom, capX, capY, 2, cb, 'hall');
+
+    // Race-specific founding flourish!
+    if (race === 'human') {
+      this.plantHumanWheat(world, kingdom, capX, capY, cb, 4);
+    } else if (race === 'elf') {
+      this.plantElfTrees(world, capX, capY, cb, 6);
+    } else if (race === 'dwarf') {
+      this.paveDwarfPlaza(world, capX, capY, cb);
+    } else if (race === 'orc') {
+      const totemSite = this.findHouseBuildSite(world, kingdom, capX, capY);
+      if (totemSite) {
+        this.placeHouse(world, kingdom, totemSite.x, totemSite.y, 1, cb, 'totem');
+      }
+    }
 
     soundEngine.playKingdomFounded();
-    cb.onDiplomacyWave(cx + 0.5, cy + 0.5, kingdom.color, 9.5);
+    cb.onDiplomacyWave(capX + 0.5, capY + 0.5, kingdom.color, 9.5);
     cb.onBannerEvent(`Se fundó el Reino de ${kingdom.name}`, kingdom.color);
     return kingdom;
   }
@@ -386,15 +444,15 @@ export class CivSimulation {
   ): void {
     const rCeil = Math.ceil(radius);
     const minX = Math.max(0, cx - rCeil);
-    const maxX = Math.min(WORLD_W - 1, cx + rCeil);
+    const maxX = Math.min(world.width - 1, cx + rCeil);
     const minY = Math.max(0, cy - rCeil);
-    const maxY = Math.min(WORLD_H - 1, cy + rCeil);
+    const maxY = Math.min(world.height - 1, cy + rCeil);
     const rSq = radius * radius;
     let changed = false;
 
     for (let y = minY; y <= maxY; y++) {
       const dy = y - cy;
-      const row = y * WORLD_W;
+      const row = y * world.width;
       for (let x = minX; x <= maxX; x++) {
         const dx = x - cx;
         if (dx * dx + dy * dy > rSq) continue;
@@ -421,17 +479,55 @@ export class CivSimulation {
     kingdom: Kingdom,
     tx: number,
     ty: number,
-    level: 1 | 2,
-    cb: CivCallbacks
+    level: 1 | 2 | 3,
+    cb: CivCallbacks,
+    kind: BuildingKind = level === 2 ? 'hall' : 'house'
   ): House {
-    const idx = ty * WORLD_W + tx;
-    // Clear tree on the building site (except elves keep lush floor)
-    if (world.tiles[idx] === TileType.FOREST && world.trees[idx] > 0) {
+    const idx = ty * world.width + tx;
+    // Elves integrate treehouses WITH forest trees instead of cutting them down!
+    if (kingdom.race === 'elf') {
+      if (world.tiles[idx] === TileType.GRASS || world.tiles[idx] === TileType.SOIL) {
+        world.tiles[idx] = TileType.FOREST;
+        world.trees[idx] = 2;
+        cb.onTileModified(tx, ty, tx, ty);
+      }
+    } else if (world.tiles[idx] === TileType.FOREST && world.trees[idx] > 0) {
       world.trees[idx] = 0;
       cb.onTileModified(tx, ty, tx, ty);
     }
 
-    const maxHp = level === 2 ? 220 : 120;
+    const baseHp =
+      kind === 'castle'
+        ? 460
+        : kind === 'hall'
+        ? 240
+        : kind === 'watchtower' || kind === 'barracks' || kind === 'forge' || kind === 'statue'
+        ? 230
+        : kind === 'totem'
+        ? 160
+        : level === 3
+        ? 250
+        : level === 2
+        ? 175
+        : 120;
+    // Dwarven stone & bronze buildings are extraordinarily durable!
+    const maxHp = Math.round(baseHp * (kingdom.race === 'dwarf' ? 1.6 : 1.0));
+
+    // Find nearest existing friendly building BEFORE pushing so Humans & Dwarves can pave roads to it
+    let nearestOther: House | null = null;
+    let nearestD = 26;
+    if (kingdom.race === 'human' || kingdom.race === 'dwarf') {
+      for (let i = 0; i < world.houses.length; i++) {
+        const other = world.houses[i];
+        if (other.kingdomId !== kingdom.id) continue;
+        const d = Math.hypot(other.x - tx, other.y - ty);
+        if (d > 1 && d < nearestD) {
+          nearestD = d;
+          nearestOther = other;
+        }
+      }
+    }
+
     const house: House = {
       id: this.nextHouseId++,
       kingdomId: kingdom.id,
@@ -439,12 +535,36 @@ export class CivSimulation {
       x: tx,
       y: ty,
       level,
+      kind,
+      age: 0,
       hp: maxHp,
       maxHp,
       birthTimer: 4 + Math.random() * 4,
+      attackCooldown: 0,
+      sparkTimer: 0.6 + Math.random() * 1.4,
     };
     world.houses.push(house);
-    this.claimTerritory(world, kingdom.id, tx, ty, level === 2 ? 7.4 : 6.2, false, cb);
+
+    const claimR =
+      kind === 'castle'
+        ? 9.2
+        : kind === 'hall' || kind === 'barracks' || kind === 'statue'
+        ? 7.8
+        : kind === 'watchtower'
+        ? 7.2
+        : 6.2;
+    this.claimTerritory(world, kingdom.id, tx, ty, claimR, false, cb);
+
+    // Pave roads connecting Human & Dwarf buildings!
+    if (nearestOther) {
+      this.carveRoadBetween(world, tx, ty, nearestOther.x, nearestOther.y, cb);
+    }
+    if (kingdom.race === 'dwarf') {
+      this.paveDwarfPlaza(world, tx, ty, cb);
+    } else if (kingdom.race === 'elf') {
+      this.plantElfTrees(world, tx, ty, cb, 3);
+    }
+
     cb.onBuildDust(tx + 0.5, ty + 0.5, kingdom.color);
     return house;
   }
@@ -454,14 +574,19 @@ export class CivSimulation {
     kingdom: Kingdom,
     wx: number,
     wy: number,
-    currentYear: number
+    currentYear: number,
+    forceSoldier = false
   ): WorldEntity {
     const stats = RACE_STATS[kingdom.race];
-    const isSoldier =
-      kingdom.population >= 3 && Math.random() < stats.soldierRatio;
+    const hasBarracks =
+      kingdom.race === 'orc' &&
+      world.houses.some((h) => h.kingdomId === kingdom.id && h.kind === 'barracks');
+    const ratio = hasBarracks ? Math.min(0.84, stats.soldierRatio + 0.14) : stats.soldierRatio;
+    const isSoldier = forceSoldier || (kingdom.population >= 3 && Math.random() < ratio);
     const hpBoost = isSoldier ? 1.25 : 1.0;
     const dmgBoost = isSoldier ? 1.35 : 0.85;
     const maxHp = Math.round(stats.hp * hpBoost);
+    const unitArmor = Math.min(0.5, stats.armor + (isSoldier ? 0.08 : 0));
 
     const unit: WorldEntity = {
       id: this.nextEntityId++,
@@ -486,12 +611,251 @@ export class CivSimulation {
       facing: Math.random() > 0.5 ? 1 : -1,
       attackCooldown: 0,
       hitFlash: 0,
+      armor: unitArmor,
     };
 
     world.entities.push(unit);
     kingdom.population++;
     if (isSoldier) kingdom.soldiers++;
     return unit;
+  }
+
+  // ---- Cultural Architecture & Terraforming Helpers ----
+
+  private carveRoadBetween(
+    world: WorldData,
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    cb: CivCallbacks
+  ): void {
+    const w = world.width;
+    const h = world.height;
+    let cx = x0;
+    let cy = y0;
+    let minX = w;
+    let minY = h;
+    let maxX = -1;
+    let maxY = -1;
+    let steps = 0;
+
+    // Clean orthogonal L-shaped cobblestone street (classic WorldBox grid aesthetic!)
+    const horizFirst = ((x0 + y0) & 1) === 0;
+    while ((cx !== x1 || cy !== y1) && steps < 48) {
+      steps++;
+      if (horizFirst) {
+        if (cx !== x1) cx += cx < x1 ? 1 : -1;
+        else if (cy !== y1) cy += cy < y1 ? 1 : -1;
+      } else {
+        if (cy !== y1) cy += cy < y1 ? 1 : -1;
+        else if (cx !== x1) cx += cx < x1 ? 1 : -1;
+      }
+      if (cx < 1 || cx >= w - 1 || cy < 1 || cy >= h - 1) break;
+      const idx = cy * w + cx;
+      const tile = world.tiles[idx] as TileType;
+      if (
+        tile === TileType.GRASS ||
+        tile === TileType.SOIL ||
+        tile === TileType.SAND ||
+        tile === TileType.ASH ||
+        (tile === TileType.FOREST && world.trees[idx] === 0)
+      ) {
+        world.tiles[idx] = TileType.ROAD;
+        world.trees[idx] = 0;
+        if (cx < minX) minX = cx;
+        if (cx > maxX) maxX = cx;
+        if (cy < minY) minY = cy;
+        if (cy > maxY) maxY = cy;
+      }
+    }
+
+    if (maxX >= minX && maxY >= minY) {
+      cb.onTileModified(minX, minY, maxX, maxY);
+    }
+  }
+
+  private paveDwarfPlaza(world: WorldData, cx: number, cy: number, cb: CivCallbacks): void {
+    const w = world.width;
+    const h = world.height;
+    let changed = false;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (Math.abs(dx) + Math.abs(dy) > 1) continue;
+        const x = cx + dx;
+        const y = cy + dy;
+        if (x < 1 || x >= w - 1 || y < 1 || y >= h - 1) continue;
+        const idx = y * w + x;
+        const tile = world.tiles[idx] as TileType;
+        if (tile === TileType.GRASS || tile === TileType.SOIL || tile === TileType.SAND || tile === TileType.FOREST) {
+          world.tiles[idx] = TileType.ROAD;
+          world.trees[idx] = 0;
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      cb.onTileModified(Math.max(0, cx - 1), Math.max(0, cy - 1), Math.min(w - 1, cx + 1), Math.min(h - 1, cy + 1));
+    }
+  }
+
+  private plantHumanWheat(
+    world: WorldData,
+    kingdom: Kingdom,
+    cx: number,
+    cy: number,
+    cb: CivCallbacks,
+    maxTiles = 3
+  ): void {
+    const w = world.width;
+    const h = world.height;
+    // Pick a neat 2x2 farm patch offset from the house so villages develop golden crop plots!
+    const angle = Math.random() * Math.PI * 2;
+    const dist = 2.4 + Math.random() * 3.8;
+    const px = Math.round(cx + Math.cos(angle) * dist);
+    const py = Math.round(cy + Math.sin(angle) * dist);
+    let planted = 0;
+    let minX = w;
+    let minY = h;
+    let maxX = -1;
+    let maxY = -1;
+
+    for (let dy = 0; dy <= 1 && planted < maxTiles; dy++) {
+      for (let dx = 0; dx <= 1 && planted < maxTiles; dx++) {
+        const x = px + dx;
+        const y = py + dy;
+        if (x < 2 || x >= w - 2 || y < 2 || y >= h - 2) continue;
+        const idx = y * w + x;
+        const owner = world.territory[idx];
+        if (owner !== kingdom.id && owner !== 0) continue;
+        const tile = world.tiles[idx] as TileType;
+        if (tile !== TileType.GRASS && tile !== TileType.SOIL) continue;
+        // Avoid planting directly underneath a building
+        if (world.houses.some((hs) => Math.abs(hs.x - x) <= 1 && Math.abs(hs.y - y) <= 1)) continue;
+
+        world.tiles[idx] = TileType.WHEAT;
+        world.trees[idx] = 0;
+        planted++;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+    if (planted > 0) {
+      cb.onTileModified(minX, minY, maxX, maxY);
+    }
+  }
+
+  private plantElfTrees(
+    world: WorldData,
+    cx: number,
+    cy: number,
+    cb: CivCallbacks,
+    count = 3
+  ): void {
+    const w = world.width;
+    const h = world.height;
+    let minX = w;
+    let minY = h;
+    let maxX = -1;
+    let maxY = -1;
+    let planted = 0;
+
+    for (let attempt = 0; attempt < count * 4 && planted < count; attempt++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = 1.4 + Math.random() * 5.2;
+      const x = Math.round(cx + Math.cos(a) * r);
+      const y = Math.round(cy + Math.sin(a) * r);
+      if (x < 1 || x >= w - 1 || y < 1 || y >= h - 1) continue;
+      const idx = y * w + x;
+      const tile = world.tiles[idx] as TileType;
+      if (tile === TileType.GRASS || tile === TileType.SOIL || (tile === TileType.FOREST && world.trees[idx] === 0)) {
+        world.tiles[idx] = TileType.FOREST;
+        world.trees[idx] = Math.random() < 0.72 ? 2 : 3;
+        planted++;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+
+    if (planted > 0) {
+      cb.onTileModified(minX, minY, maxX, maxY);
+    }
+  }
+
+  private isNearMountain(world: WorldData, x: number, y: number, radius = 5): boolean {
+    const w = world.width;
+    const h = world.height;
+    const minX = Math.max(0, x - radius);
+    const maxX = Math.min(w - 1, x + radius);
+    const minY = Math.max(0, y - radius);
+    const maxY = Math.min(h - 1, y + radius);
+    for (let yy = minY; yy <= maxY; yy += 2) {
+      const row = yy * w;
+      for (let xx = minX; xx <= maxX; xx += 2) {
+        const t = world.tiles[row + xx] as TileType;
+        if (t === TileType.MOUNTAIN || t === TileType.SNOW) return true;
+      }
+    }
+    return false;
+  }
+
+  private findNearestMountainFoothill(
+    world: WorldData,
+    cx: number,
+    cy: number,
+    maxR: number
+  ): { x: number; y: number } | null {
+    const w = world.width;
+    const h = world.height;
+    let best: { x: number; y: number } | null = null;
+    let bestScore = Infinity;
+
+    for (let dy = -maxR; dy <= maxR; dy++) {
+      for (let dx = -maxR; dx <= maxR; dx++) {
+        const x = cx + dx;
+        const y = cy + dy;
+        if (x < 3 || x >= w - 3 || y < 3 || y >= h - 3) continue;
+        const tile = world.tiles[y * w + x] as TileType;
+        if (!isFertileFoundingLand(tile) && tile !== TileType.SAND) continue;
+        if (world.territory[y * w + x] !== 0) continue;
+        // Must touch a mountain tile within 2 tiles!
+        let touchesMtn = false;
+        for (let my = -2; my <= 2 && !touchesMtn; my++) {
+          for (let mx = -2; mx <= 2 && !touchesMtn; mx++) {
+            const mt = world.tiles[(y + my) * w + (x + mx)] as TileType;
+            if (mt === TileType.MOUNTAIN) touchesMtn = true;
+          }
+        }
+        if (!touchesMtn) continue;
+        const d = dx * dx + dy * dy;
+        if (d < bestScore) {
+          bestScore = d;
+          best = { x, y };
+        }
+      }
+    }
+    return best;
+  }
+
+  private countNearbyWheat(world: WorldData, cx: number, cy: number, radius = 5): number {
+    const w = world.width;
+    const h = world.height;
+    const minX = Math.max(0, cx - radius);
+    const maxX = Math.min(w - 1, cx + radius);
+    const minY = Math.max(0, cy - radius);
+    const maxY = Math.min(h - 1, cy + radius);
+    let count = 0;
+    for (let y = minY; y <= maxY; y++) {
+      const row = y * w;
+      for (let x = minX; x <= maxX; x++) {
+        if (world.tiles[row + x] === TileType.WHEAT) count++;
+      }
+    }
+    return count;
   }
 
   // ---- Divine Diplomacy Powers ----
@@ -586,7 +950,10 @@ export class CivSimulation {
     ty: number,
     maxDist: number
   ): Kingdom | undefined {
-    const tid = world.territory[ty * WORLD_W + tx];
+    const tid =
+      tx >= 0 && tx < world.width && ty >= 0 && ty < world.height
+        ? world.territory[ty * world.width + tx]
+        : 0;
     if (tid > 0) {
       const k = this.getKingdom(world, tid);
       if (k) return k;
@@ -626,8 +993,8 @@ export class CivSimulation {
     // 2. Otherwise inspect kingdom territory under cursor
     const tx = Math.floor(wx);
     const ty = Math.floor(wy);
-    if (tx >= 0 && tx < WORLD_W && ty >= 0 && ty < WORLD_H) {
-      const tid = world.territory[ty * WORLD_W + tx];
+    if (tx >= 0 && tx < world.width && ty >= 0 && ty < world.height) {
+      const tid = world.territory[ty * world.width + tx];
       if (tid > 0) {
         const k = this.getKingdom(world, tid);
         if (k) return this.buildKingdomInspection(world, k, currentYear);
@@ -764,8 +1131,8 @@ export class CivSimulation {
       const u = world.entities[i];
       if (u.hitFlash > 0) u.hitFlash = Math.max(0, u.hitFlash - dt * 6);
       if (Math.abs(u.vx) > 0.05 || Math.abs(u.vy) > 0.05) {
-        const nx = Math.max(1, Math.min(WORLD_W - 2, u.x + u.vx * dt));
-        const ny = Math.max(1, Math.min(WORLD_H - 2, u.y + u.vy * dt));
+        const nx = Math.max(1, Math.min(world.width - 2, u.x + u.vx * dt));
+        const ny = Math.max(1, Math.min(world.height - 2, u.y + u.vy * dt));
         u.x = nx;
         u.y = ny;
         const damp = Math.exp(-8 * dt);
@@ -781,6 +1148,7 @@ export class CivSimulation {
 
     if (effDt <= 0) return;
 
+    this.ensureIslandMapSize(world);
     this.islandRefreshAccum += effDt;
     if (this.islandDirty || this.islandRefreshAccum >= 3.5) {
       this.islandDirty = false;
@@ -826,17 +1194,18 @@ export class CivSimulation {
         continue;
       }
 
-      const tx = Math.max(0, Math.min(WORLD_W - 1, Math.floor(u.x)));
-      const ty = Math.max(0, Math.min(WORLD_H - 1, Math.floor(u.y)));
-      const idx = ty * WORLD_W + tx;
+      const tx = Math.max(0, Math.min(world.width - 1, Math.floor(u.x)));
+      const ty = Math.max(0, Math.min(world.height - 1, Math.floor(u.y)));
+      const idx = ty * world.width + tx;
       const tile = tiles[idx] as TileType;
 
-      // Environmental hazard damage (lava, fire, drowning in deep water)
+      // Environmental hazard damage (lava, fire, drowning in deep water; armor helps slightly vs fire)
+      const envArmor = 1 - (u.armor ?? 0) * 0.55;
       if (tile === TileType.LAVA) {
         u.hp -= 55 * dt;
         u.hitFlash = 0.4;
       } else if (fire[idx] > 0) {
-        u.hp -= 24 * dt;
+        u.hp -= 24 * envArmor * dt;
         u.hitFlash = 0.3;
       } else if (tile === TileType.DEEP_WATER) {
         u.hp -= 18 * dt;
@@ -856,10 +1225,12 @@ export class CivSimulation {
       if (u.attackCooldown > 0) u.attackCooldown -= dt;
       u.aiTimer -= dt;
 
+      const isElfArcher = u.race === 'elf' && u.role === 'soldier';
+
       // Check for nearby enemies if kingdom is at war!
       let engagedEnemy: WorldEntity | null = null;
       if (kingdom.enemies.length > 0) {
-        const searchR = u.role === 'soldier' ? 16 : 6.5;
+        const searchR = u.role === 'soldier' ? (isElfArcher ? 18 : 16) : 6.5;
         let bestD = searchR;
         for (let j = 0; j < entities.length; j++) {
           const other = entities[j];
@@ -880,11 +1251,30 @@ export class CivSimulation {
         const dist = Math.hypot(dx, dy);
         if (dx !== 0) u.facing = dx > 0 ? 1 : -1;
 
-        if (dist <= 1.85) {
+        if (isElfArcher && dist > 2.2 && dist <= 10.8) {
+          // Elf Archers loose ranged pixel arrows before melee!
+          if (u.attackCooldown <= 0) {
+            u.attackCooldown = 0.72;
+            cb.onFireArrow(
+              u.x,
+              u.y - 0.5,
+              engagedEnemy.x,
+              engagedEnemy.y - 0.4,
+              '#a7f3d0',
+              u.damage * 0.92,
+              kingdom.id,
+              'unit',
+              engagedEnemy.id
+            );
+            soundEngine.playBowTwang();
+          }
+        } else if (dist <= 1.85) {
           // Melee strike!
           if (u.attackCooldown <= 0) {
-            u.attackCooldown = u.race === 'elf' ? 0.55 : u.race === 'orc' ? 0.78 : 0.65;
-            engagedEnemy.hp -= u.damage;
+            u.attackCooldown =
+              u.race === 'elf' ? 0.55 : u.race === 'orc' ? 0.72 : u.race === 'dwarf' ? 0.7 : 0.65;
+            const armorScale = 1 - (engagedEnemy.armor ?? 0);
+            engagedEnemy.hp -= u.damage * armorScale;
             engagedEnemy.hitFlash = 1;
             const push = dist > 0.01 ? 5.5 / dist : 3;
             engagedEnemy.vx += dx * push;
@@ -900,13 +1290,14 @@ export class CivSimulation {
             soundEngine.playSwordClash();
           }
         } else {
-          // Charge enemy
+          // Charge enemy (Elf archers stop at bow range)
           this.moveUnitToward(world, u, engagedEnemy.x, engagedEnemy.y, dt, true);
         }
         continue;
       }
 
       // Defend against hostile monsters (Zombies, Wolves, and Dragons)!
+      // Wolves are peaceful with Elves, so Elves never hunt wolves.
       if (world.creatures.length > 0) {
         let monsterTarget: { idx: number; dist: number } | null = null;
         const maxRange = u.role === 'soldier' ? 19 : 6.5;
@@ -914,6 +1305,7 @@ export class CivSimulation {
         for (let m = 0; m < world.creatures.length; m++) {
           const cr = world.creatures[m];
           if (cr.hp <= 0 || cr.kind === 'sheep') continue;
+          if (cr.kind === 'wolf' && u.race === 'elf') continue;
           if (cr.kind === 'dragon' && u.role !== 'soldier') continue;
           const limit =
             cr.kind === 'wolf' ? (u.role === 'soldier' ? 13 : 6) : maxRange;
@@ -931,27 +1323,47 @@ export class CivSimulation {
           const dist = monsterTarget.dist;
           if (dx !== 0) u.facing = dx > 0 ? 1 : -1;
 
-          const strikeRange = cr.kind === 'dragon' ? 7.5 : 1.9;
-          if (dist <= strikeRange) {
+          const archerRange = cr.kind === 'dragon' ? 13.5 : 10.8;
+          if (isElfArcher && dist > 2.2 && dist <= archerRange) {
             if (u.attackCooldown <= 0) {
-              u.attackCooldown = u.race === 'elf' ? 0.52 : u.race === 'orc' ? 0.76 : 0.64;
-              cr.hp -= cr.kind === 'dragon' ? u.damage * 0.9 : u.damage;
-              cr.hitFlash = 1;
-              if (cr.kind !== 'dragon') {
-                const push = dist > 0.01 ? 4.8 / dist : 2.5;
-                cr.vx += dx * push;
-                cr.vy += dy * push;
-              }
-              cb.onCombatSparks(
-                cr.kind === 'dragon' ? cr.x : (u.x + cr.x) * 0.5,
-                cr.kind === 'dragon' ? cr.y - 1.5 : (u.y + cr.y) * 0.5,
-                kingdom.color,
-                cr.kind === 'zombie' ? '#84cc16' : cr.kind === 'dragon' ? '#ffaa2b' : '#cbd5e1'
+              u.attackCooldown = 0.68;
+              cb.onFireArrow(
+                u.x,
+                u.y - 0.5,
+                cr.x,
+                cr.kind === 'dragon' ? cr.y - 1.5 : cr.y - 0.3,
+                '#fde047',
+                cr.kind === 'dragon' ? u.damage * 1.1 : u.damage * 0.95,
+                kingdom.id,
+                'creature',
+                cr.id
               );
-              soundEngine.playSwordClash();
+              soundEngine.playBowTwang();
             }
           } else {
-            this.moveUnitToward(world, u, cr.x, cr.y, dt, cr.kind !== 'dragon');
+            const strikeRange = cr.kind === 'dragon' ? 7.5 : 1.9;
+            if (dist <= strikeRange) {
+              if (u.attackCooldown <= 0) {
+                u.attackCooldown =
+                  u.race === 'elf' ? 0.52 : u.race === 'orc' ? 0.72 : u.race === 'dwarf' ? 0.68 : 0.64;
+                cr.hp -= cr.kind === 'dragon' ? u.damage * 0.9 : u.damage;
+                cr.hitFlash = 1;
+                if (cr.kind !== 'dragon') {
+                  const push = dist > 0.01 ? 4.8 / dist : 2.5;
+                  cr.vx += dx * push;
+                  cr.vy += dy * push;
+                }
+                cb.onCombatSparks(
+                  cr.kind === 'dragon' ? cr.x : (u.x + cr.x) * 0.5,
+                  cr.kind === 'dragon' ? cr.y - 1.5 : (u.y + cr.y) * 0.5,
+                  kingdom.color,
+                  cr.kind === 'zombie' ? '#84cc16' : cr.kind === 'dragon' ? '#ffaa2b' : '#cbd5e1'
+                );
+                soundEngine.playSwordClash();
+              }
+            } else {
+              this.moveUnitToward(world, u, cr.x, cr.y, dt, cr.kind !== 'dragon');
+            }
           }
           continue;
         }
@@ -1009,7 +1421,7 @@ export class CivSimulation {
             const homePort = world.ports.find(
               (p) =>
                 p.kingdomId === kingdom.id &&
-                (unitIsland === 0 || this.islandMap[p.landY * WORLD_W + p.landX] === unitIsland)
+                (unitIsland === 0 || this.islandMap[p.landY * world.width + p.landX] === unitIsland)
             );
             if (homePort) {
               u.activity = 'wander';
@@ -1083,7 +1495,7 @@ export class CivSimulation {
           const localHouse = world.houses.find(
             (h) =>
               h.kingdomId === kingdom.id &&
-              (unitIsland === 0 || this.islandMap[h.y * WORLD_W + h.x] === unitIsland)
+              (unitIsland === 0 || this.islandMap[h.y * world.width + h.x] === unitIsland)
           );
           if (localHouse) {
             anchorX = localHouse.x + 0.5;
@@ -1091,8 +1503,8 @@ export class CivSimulation {
           }
           const angle = Math.random() * Math.PI * 2;
           const dist = 2 + Math.random() * 8.5;
-          u.targetX = Math.max(2, Math.min(WORLD_W - 3, anchorX + Math.cos(angle) * dist));
-          u.targetY = Math.max(2, Math.min(WORLD_H - 3, anchorY + Math.sin(angle) * dist));
+          u.targetX = Math.max(2, Math.min(world.width - 3, anchorX + Math.cos(angle) * dist));
+          u.targetY = Math.max(2, Math.min(world.height - 3, anchorY + Math.sin(angle) * dist));
         }
       }
 
@@ -1104,11 +1516,12 @@ export class CivSimulation {
         if (u.activity === 'chop') {
           const cx = Math.floor(u.targetX);
           const cy = Math.floor(u.targetY);
-          const cIdx = cy * WORLD_W + cx;
+          const cIdx = cy * world.width + cx;
           if (tiles[cIdx] === TileType.FOREST && trees[cIdx] > 0) {
-            kingdom.wood += kingdom.race === 'elf' ? 14 : 11;
+            kingdom.wood += kingdom.race === 'elf' ? 14 : kingdom.race === 'dwarf' ? 12 : 11;
             cb.onWoodChips(cx + 0.5, cy + 0.5);
-            if (kingdom.race !== 'elf' || Math.random() < 0.42) {
+            // Elves preserve the forest — they sustainably harvest without felling trees!
+            if (kingdom.race !== 'elf') {
               trees[cIdx] = 0;
               cb.onTileModified(cx, cy, cx, cy);
             }
@@ -1125,9 +1538,9 @@ export class CivSimulation {
             this.isValidHouseSite(world, bx, by)
           ) {
             kingdom.wood -= stats.woodCost;
-            this.placeHouse(world, kingdom, bx, by, 1, cb);
+            this.placeHouse(world, kingdom, bx, by, 1, cb, 'house');
             kingdom.houseCount++;
-            if (world.entities.length < MAX_WORLD_UNITS && Math.random() < 0.4) {
+            if (world.entities.length < MAX_WORLD_UNITS && Math.random() < 0.42) {
               this.createUnit(world, kingdom, bx + 0.5, by + 0.5, currentYear);
             }
           }
@@ -1153,24 +1566,28 @@ export class CivSimulation {
 
     if (Math.abs(dx) > 0.05) u.facing = dx > 0 ? 1 : -1;
 
-    const step = Math.min(dist, u.speed * dt);
-    const nx = Math.max(1, Math.min(WORLD_W - 2, u.x + (dx / dist) * step));
-    const ny = Math.max(1, Math.min(WORLD_H - 2, u.y + (dy / dist) * step));
-    const nTile = world.tiles[Math.floor(ny) * WORLD_W + Math.floor(nx)] as TileType;
+    // Slight walking speed bonus on paved stone/dirt roads!
+    const curTile = world.tiles[Math.floor(u.y) * world.width + Math.floor(u.x)] as TileType;
+    const roadBonus = curTile === TileType.ROAD ? 1.22 : 1.0;
+
+    const step = Math.min(dist, u.speed * roadBonus * dt);
+    const nx = Math.max(1, Math.min(world.width - 2, u.x + (dx / dist) * step));
+    const ny = Math.max(1, Math.min(world.height - 2, u.y + (dy / dist) * step));
+    const nTile = world.tiles[Math.floor(ny) * world.width + Math.floor(nx)] as TileType;
 
     if (isWalkable(nTile, allowShallowWade)) {
       u.x = nx;
       u.y = ny;
-      u.walkPhase += dt * u.speed * 2.6;
+      u.walkPhase += dt * u.speed * roadBonus * 2.6;
     } else {
       // Try sliding along X or Y axis to steer around coastline/lava
-      const tryX = Math.max(1, Math.min(WORLD_W - 2, u.x + Math.sign(dx) * step));
-      const tryY = Math.max(1, Math.min(WORLD_H - 2, u.y + Math.sign(dy) * step));
-      if (isWalkable(world.tiles[Math.floor(u.y) * WORLD_W + Math.floor(tryX)] as TileType, allowShallowWade)) {
+      const tryX = Math.max(1, Math.min(world.width - 2, u.x + Math.sign(dx) * step));
+      const tryY = Math.max(1, Math.min(world.height - 2, u.y + Math.sign(dy) * step));
+      if (isWalkable(world.tiles[Math.floor(u.y) * world.width + Math.floor(tryX)] as TileType, allowShallowWade)) {
         u.x = tryX;
         u.walkPhase += dt * u.speed * 2.2;
       } else if (
-        isWalkable(world.tiles[Math.floor(tryY) * WORLD_W + Math.floor(u.x)] as TileType, allowShallowWade)
+        isWalkable(world.tiles[Math.floor(tryY) * world.width + Math.floor(u.x)] as TileType, allowShallowWade)
       ) {
         u.y = tryY;
         u.walkPhase += dt * u.speed * 2.2;
@@ -1190,16 +1607,16 @@ export class CivSimulation {
     const cx = Math.floor(ux);
     const cy = Math.floor(uy);
     const minX = Math.max(1, cx - maxR);
-    const maxX = Math.min(WORLD_W - 2, cx + maxR);
+    const maxX = Math.min(world.width - 2, cx + maxR);
     const minY = Math.max(1, cy - maxR);
-    const maxY = Math.min(WORLD_H - 2, cy + maxR);
+    const maxY = Math.min(world.height - 2, cy + maxR);
 
     let bestX = -1;
     let bestY = -1;
     let bestD = Infinity;
 
     for (let y = minY; y <= maxY; y += 2) {
-      const row = y * WORLD_W;
+      const row = y * world.width;
       for (let x = minX; x <= maxX; x += 2) {
         const idx = row + x;
         if (world.tiles[idx] === TileType.FOREST && world.trees[idx] > 0) {
@@ -1217,8 +1634,8 @@ export class CivSimulation {
   }
 
   private isValidHouseSite(world: WorldData, x: number, y: number): boolean {
-    if (x < 2 || x >= WORLD_W - 2 || y < 2 || y >= WORLD_H - 2) return false;
-    const tile = world.tiles[y * WORLD_W + x] as TileType;
+    if (x < 2 || x >= world.width - 2 || y < 2 || y >= world.height - 2) return false;
+    const tile = world.tiles[y * world.width + x] as TileType;
     if (!isFertileFoundingLand(tile) && tile !== TileType.SAND) return false;
     for (let i = 0; i < world.houses.length; i++) {
       const h = world.houses[i];
@@ -1231,21 +1648,63 @@ export class CivSimulation {
     world: WorldData,
     kingdom: Kingdom,
     anchorX = kingdom.centerX,
-    anchorY = kingdom.centerY
+    anchorY = kingdom.centerY,
+    preferPerimeter = false,
+    preferMountain = false
   ): { x: number; y: number } | null {
-    for (let attempt = 0; attempt < 22; attempt++) {
+    // Dwarves build orderly stone cities aligned to a clean 4-tile orthogonal grid!
+    if (kingdom.race === 'dwarf' && !preferPerimeter) {
+      let bestGrid: { x: number; y: number } | null = null;
+      let bestScore = Infinity;
+      const baseGridX = Math.round((anchorX - kingdom.capitalX) / 4);
+      const baseGridY = Math.round((anchorY - kingdom.capitalY) / 4);
+
+      for (let gy = -3; gy <= 3; gy++) {
+        for (let gx = -3; gx <= 3; gx++) {
+          if (gx === 0 && gy === 0) continue;
+          const x = kingdom.capitalX + (baseGridX + gx) * 4;
+          const y = kingdom.capitalY + (baseGridY + gy) * 4;
+          if (x < 2 || x >= world.width - 2 || y < 2 || y >= world.height - 2) continue;
+          const owner = world.territory[y * world.width + x];
+          if (owner !== kingdom.id && owner !== 0) continue;
+          if (!this.isValidHouseSite(world, x, y)) continue;
+          const nearMtn = this.isNearMountain(world, x, y, 5);
+          const dist = Math.hypot(x - anchorX, y - anchorY);
+          const score = dist - (nearMtn ? (preferMountain ? 12 : 4.5) : 0) + Math.random() * 1.6;
+          if (score < bestScore) {
+            bestScore = score;
+            bestGrid = { x, y };
+          }
+        }
+      }
+      if (bestGrid) return bestGrid;
+    }
+
+    let bestSite: { x: number; y: number } | null = null;
+    let bestScore = Infinity;
+    for (let attempt = 0; attempt < 26; attempt++) {
       const a = Math.random() * Math.PI * 2;
-      const r = 3.2 + Math.random() * 10.5;
+      const r = preferPerimeter ? 6.2 + Math.random() * 6.8 : 3.2 + Math.random() * 10.5;
       const x = Math.round(anchorX + Math.cos(a) * r);
       const y = Math.round(anchorY + Math.sin(a) * r);
-      if (x < 2 || x >= WORLD_W - 2 || y < 2 || y >= WORLD_H - 2) continue;
-      const owner = world.territory[y * WORLD_W + x];
+      if (x < 2 || x >= world.width - 2 || y < 2 || y >= world.height - 2) continue;
+      const owner = world.territory[y * world.width + x];
       if (owner !== kingdom.id && owner !== 0) continue;
-      if (this.isValidHouseSite(world, x, y)) {
-        return { x, y };
+      if (!this.isValidHouseSite(world, x, y)) continue;
+
+      let score = r;
+      if (preferMountain && this.isNearMountain(world, x, y, 5)) {
+        score -= 10;
+      }
+      if (kingdom.race === 'elf' && world.tiles[y * world.width + x] === TileType.FOREST) {
+        score -= 5;
+      }
+      if (score < bestScore) {
+        bestScore = score;
+        bestSite = { x, y };
       }
     }
-    return null;
+    return bestSite;
   }
 
   private findNearestEnemyHouse(
@@ -1261,7 +1720,7 @@ export class CivSimulation {
     for (let i = 0; i < world.houses.length; i++) {
       const h = world.houses[i];
       if (!kingdom.enemies.includes(h.kingdomId)) continue;
-      if (requiredIslandId !== undefined && this.islandMap[h.y * WORLD_W + h.x] !== requiredIslandId) {
+      if (requiredIslandId !== undefined && this.islandMap[h.y * world.width + h.x] !== requiredIslandId) {
         continue;
       }
       const d = Math.hypot(h.x + 0.5 - ux, h.y + 0.5 - uy);
@@ -1307,7 +1766,11 @@ export class CivSimulation {
 
     for (let i = world.houses.length - 1; i >= 0; i--) {
       const h = world.houses[i];
-      const idx = h.y * WORLD_W + h.x;
+      const kind: BuildingKind = h.kind ?? (h.level >= 2 ? 'hall' : 'house');
+      h.kind = kind;
+      h.age = (h.age ?? 0) + dt;
+
+      const idx = h.y * world.width + h.x;
       const tile = tiles[idx] as TileType;
 
       // Disasters destroy houses (water flood, lava, fire)
@@ -1317,7 +1780,9 @@ export class CivSimulation {
         continue;
       }
       if (fire[idx] > 0) {
-        h.hp -= 22 * dt;
+        // Dwarf stone & bronze structures resist 75% of fire damage!
+        const fireMult = h.race === 'dwarf' ? 0.25 : 1.0;
+        h.hp -= 22 * fireMult * dt;
         if (h.hp <= 0) {
           world.houses.splice(i, 1);
           cb.onCombatSparks(h.x + 0.5, h.y + 0.5, '#ff731d', '#363338');
@@ -1325,7 +1790,7 @@ export class CivSimulation {
           continue;
         }
       } else if (h.hp < h.maxHp) {
-        h.hp = Math.min(h.maxHp, h.hp + 4 * dt);
+        h.hp = Math.min(h.maxHp, h.hp + 4.5 * dt);
       }
 
       const kingdom = this.getKingdom(world, h.kingdomId);
@@ -1334,19 +1799,218 @@ export class CivSimulation {
         continue;
       }
 
-      // Passive wood drip & population growth
-      const popCap = Math.min(48, kingdom.houseCount * 4 + 3);
-      h.birthTimer -= dt;
-      if (h.birthTimer <= 0) {
-        h.birthTimer = kingdom.race === 'elf' ? 7.5 : kingdom.race === 'orc' ? 8.2 : 7.8;
-        if (kingdom.population < popCap && world.entities.length < MAX_WORLD_UNITS) {
-          this.createUnit(
-            world,
-            kingdom,
-            h.x + 0.5 + (Math.random() - 0.5) * 1.2,
-            h.y + 0.5 + (Math.random() - 0.5) * 1.2,
-            currentYear
-          );
+      // ---- 1. City Visual Evolution: Residential Houses evolve Choza (1) -> Casa (2) -> Mansión (3) ----
+      if (kind === 'house') {
+        if (h.level === 1 && h.age >= 16 && kingdom.wood >= 12) {
+          kingdom.wood -= 6;
+          h.level = 2;
+          h.maxHp = Math.round(175 * (h.race === 'dwarf' ? 1.6 : 1.0));
+          h.hp = h.maxHp;
+          cb.onBuildDust(h.x + 0.5, h.y + 0.5, '#f8d264');
+        } else if (h.level === 2 && h.age >= 38 && kingdom.population >= 7 && kingdom.wood >= 18) {
+          kingdom.wood -= 10;
+          h.level = 3;
+          h.maxHp = Math.round(250 * (h.race === 'dwarf' ? 1.6 : 1.0));
+          h.hp = h.maxHp;
+          this.claimTerritory(world, kingdom.id, h.x, h.y, 7.2, false, cb);
+          cb.onBuildDust(h.x + 0.5, h.y + 0.5, '#fde047');
+        }
+      }
+
+      // ---- 2. Human Capital Upgrade: Town Hall -> Grand Castle when city reaches >= 10 population! ----
+      if (h.race === 'human' && kind === 'hall' && kingdom.population >= 10) {
+        h.kind = 'castle';
+        h.level = 3;
+        h.maxHp = 460;
+        h.hp = 460;
+        this.claimTerritory(world, kingdom.id, h.x, h.y, 9.5, false, cb);
+        cb.onBuildDust(h.x + 0.5, h.y + 0.5, '#fde047');
+        cb.onDiplomacyWave(h.x + 0.5, h.y + 0.5, kingdom.color, 9);
+        cb.onBannerEvent(`${kingdom.name} construyó un Gran Castillo`, kingdom.color);
+      }
+
+      // ---- 3. Human Watchtower Ranged Arrow Defense ----
+      if (kind === 'watchtower') {
+        h.attackCooldown = Math.max(0, (h.attackCooldown ?? 0) - dt);
+        if (h.attackCooldown <= 0) {
+          let shot = false;
+          // Priority A: Enemy kingdom soldiers/units within 15 tiles
+          if (kingdom.enemies.length > 0) {
+            let bestUnit: WorldEntity | null = null;
+            let bestD = 15.5;
+            for (let uIdx = 0; uIdx < world.entities.length; uIdx++) {
+              const u = world.entities[uIdx];
+              if (u.hp <= 0 || !kingdom.enemies.includes(u.kingdomId)) continue;
+              const d = Math.hypot(u.x - (h.x + 0.5), u.y - (h.y + 0.5));
+              if (d < bestD) {
+                bestD = d;
+                bestUnit = u;
+              }
+            }
+            if (bestUnit) {
+              h.attackCooldown = 1.05;
+              cb.onFireArrow(
+                h.x + 0.5,
+                h.y - 0.8,
+                bestUnit.x,
+                bestUnit.y - 0.3,
+                '#fde047',
+                22,
+                kingdom.id,
+                'unit',
+                bestUnit.id
+              );
+              soundEngine.playBowTwang();
+              shot = true;
+            }
+          }
+          // Priority B: Hostile monsters (zombies, wolves, dragons) within 15.5 tiles
+          if (!shot && world.creatures.length > 0) {
+            let bestCrIdx = -1;
+            let bestD = 15.5;
+            for (let m = 0; m < world.creatures.length; m++) {
+              const cr = world.creatures[m];
+              if (cr.hp <= 0 || cr.kind === 'sheep') continue;
+              const d = Math.hypot(cr.x - (h.x + 0.5), cr.y - (h.y + 0.5));
+              if (d < bestD) {
+                bestD = d;
+                bestCrIdx = m;
+              }
+            }
+            if (bestCrIdx !== -1) {
+              const cr = world.creatures[bestCrIdx];
+              h.attackCooldown = 1.05;
+              cb.onFireArrow(
+                h.x + 0.5,
+                h.y - 0.8,
+                cr.x,
+                cr.kind === 'dragon' ? cr.y - 1.5 : cr.y - 0.3,
+                '#fde047',
+                cr.kind === 'dragon' ? 28 : 22,
+                kingdom.id,
+                'creature',
+                cr.id
+              );
+              soundEngine.playBowTwang();
+            }
+          }
+        }
+      }
+
+      // ---- 4. Dwarf Forge Sparks + Material Yield & Orc Totem Campfire Embers ----
+      if (kind === 'forge' || kind === 'totem') {
+        if (kind === 'forge') {
+          kingdom.wood = Math.min(90, kingdom.wood + 2.2 * dt);
+        }
+        h.sparkTimer = (h.sparkTimer ?? 1.0) - dt;
+        if (h.sparkTimer <= 0) {
+          h.sparkTimer = kind === 'forge' ? 1.1 + Math.random() * 1.4 : 0.75 + Math.random() * 0.9;
+          cb.onForgeSparks(h.x + 0.5, h.y + 0.2, kind === 'totem');
+          if (kind === 'forge' && Math.random() < 0.28) {
+            soundEngine.playForgeClang();
+          }
+        }
+      }
+
+      // ---- 5. Periodic Cultural Terraforming: Human Wheat Farms & Elf Forest Planting ----
+      if (h.race === 'human' && (kind === 'house' || kind === 'hall' || kind === 'castle')) {
+        if (Math.random() < dt * 0.14) {
+          this.plantHumanWheat(world, kingdom, h.x, h.y, cb, 2);
+        }
+      } else if (h.race === 'elf' && (kind === 'house' || kind === 'hall')) {
+        if (Math.random() < dt * 0.16) {
+          this.plantElfTrees(world, h.x, h.y, cb, 2);
+        }
+      }
+
+      // ---- 6. Population Growth (Boosted by Wheat for Humans, Barracks for Orcs, and House Tier!) ----
+      if (kind !== 'watchtower' && kind !== 'statue' && kind !== 'totem') {
+        const popCap = Math.min(54, kingdom.houseCount * 4 + 4);
+        let growthRate = 1.0;
+        if (h.race === 'human') {
+          const nearbyWheat = this.countNearbyWheat(world, h.x, h.y, 5);
+          growthRate += Math.min(0.7, nearbyWheat * 0.09);
+        } else if (kind === 'barracks') {
+          growthRate = 1.45;
+        }
+        if (h.level === 3 || kind === 'castle') growthRate += 0.25;
+
+        h.birthTimer -= dt * growthRate;
+        if (h.birthTimer <= 0) {
+          h.birthTimer =
+            kingdom.race === 'elf'
+              ? 7.6
+              : kingdom.race === 'orc'
+              ? 6.9
+              : kingdom.race === 'dwarf'
+              ? 8.0
+              : 7.4;
+          if (kingdom.population < popCap && world.entities.length < MAX_WORLD_UNITS) {
+            this.createUnit(
+              world,
+              kingdom,
+              h.x + 0.5 + (Math.random() - 0.5) * 1.2,
+              h.y + 0.5 + (Math.random() - 0.5) * 1.2,
+              currentYear,
+              kind === 'barracks'
+            );
+          }
+        }
+      }
+    }
+
+    // ---- 7. Automatic Cultural Landmark Construction per Kingdom ----
+    for (let kIdx = 0; kIdx < world.kingdoms.length; kIdx++) {
+      const k = world.kingdoms[kIdx];
+      if (k.houseCount >= MAX_HOUSES_PER_KINGDOM || k.wood < 18) continue;
+
+      if (k.race === 'human' && k.population >= 7) {
+        const towers = world.houses.filter((h) => h.kingdomId === k.id && h.kind === 'watchtower').length;
+        const maxTowers = k.population >= 14 ? 3 : 2;
+        if (towers < maxTowers && Math.random() < dt * 0.35) {
+          const site = this.findHouseBuildSite(world, k, k.centerX, k.centerY, true, false);
+          if (site) {
+            k.wood -= 16;
+            this.placeHouse(world, k, site.x, site.y, 2, cb, 'watchtower');
+            k.houseCount++;
+          }
+        }
+      } else if (k.race === 'orc' && k.population >= 5) {
+        const barracks = world.houses.filter((h) => h.kingdomId === k.id && h.kind === 'barracks').length;
+        const totems = world.houses.filter((h) => h.kingdomId === k.id && h.kind === 'totem').length;
+        if (barracks < (k.population >= 12 ? 2 : 1) && Math.random() < dt * 0.4) {
+          const site = this.findHouseBuildSite(world, k, k.centerX, k.centerY, false, false);
+          if (site) {
+            k.wood -= 16;
+            this.placeHouse(world, k, site.x, site.y, 2, cb, 'barracks');
+            k.houseCount++;
+          }
+        } else if (totems < 3 && Math.random() < dt * 0.3) {
+          const site = this.findHouseBuildSite(world, k, k.centerX, k.centerY, false, false);
+          if (site) {
+            k.wood -= 10;
+            this.placeHouse(world, k, site.x, site.y, 1, cb, 'totem');
+            k.houseCount++;
+          }
+        }
+      } else if (k.race === 'dwarf' && k.population >= 5) {
+        const forges = world.houses.filter((h) => h.kingdomId === k.id && h.kind === 'forge').length;
+        const statues = world.houses.filter((h) => h.kingdomId === k.id && h.kind === 'statue').length;
+        if (forges < (k.population >= 11 ? 2 : 1) && Math.random() < dt * 0.42) {
+          const site = this.findHouseBuildSite(world, k, k.capitalX, k.capitalY, false, true);
+          if (site) {
+            k.wood -= 16;
+            this.placeHouse(world, k, site.x, site.y, 2, cb, 'forge');
+            k.houseCount++;
+          }
+        } else if (statues < 1 && (k.population >= 9 || k.houseCount >= 5) && Math.random() < dt * 0.32) {
+          const site = this.findHouseBuildSite(world, k, k.capitalX, k.capitalY, false, false);
+          if (site) {
+            k.wood -= 18;
+            this.placeHouse(world, k, site.x, site.y, 3, cb, 'statue');
+            k.houseCount++;
+            cb.onBannerEvent(`${k.name} esculpió una Estatua Monumental`, k.color);
+          }
         }
       }
     }
@@ -1379,19 +2043,22 @@ export class CivSimulation {
     if (world.kingdoms.length >= 2) {
       for (let i = 0; i < world.kingdoms.length; i++) {
         const a = world.kingdoms[i];
-        if (a.population < 6 || a.warCooldown > 0 || a.enemies.length >= 2) continue;
+        const minPopA = a.race === 'orc' ? 5 : 6;
+        if (a.population < minPopA || a.warCooldown > 0 || a.enemies.length >= 2) continue;
 
         for (let j = i + 1; j < world.kingdoms.length; j++) {
           const b = world.kingdoms[j];
-          if (b.population < 6 || b.warCooldown > 0 || a.enemies.includes(b.id)) continue;
+          const minPopB = b.race === 'orc' ? 5 : 6;
+          if (b.population < minPopB || b.warCooldown > 0 || a.enemies.includes(b.id)) continue;
 
           const dist = Math.hypot(a.centerX - b.centerX, a.centerY - b.centerY);
-          const navalRange = a.boatCount > 0 || b.boatCount > 0 ? 115 : 56;
+          const navalRange = a.boatCount > 0 || b.boatCount > 0 ? 125 : 60;
           if (dist < navalRange) {
-            const raceTension = a.race !== b.race ? 1.8 : 0.8;
-            const orcAggro = a.race === 'orc' || b.race === 'orc' ? 1.6 : 1.0;
-            const distScale = dist < 56 ? 1.0 : 0.55;
-            const chance = 0.022 * raceTension * orcAggro * distScale;
+            const raceTension = a.race !== b.race ? 1.85 : 0.8;
+            // Orcs are fierce conquerors with much higher war probability!
+            const orcAggro = a.race === 'orc' || b.race === 'orc' ? 2.45 : 1.0;
+            const distScale = dist < 60 ? 1.0 : 0.6;
+            const chance = 0.023 * raceTension * orcAggro * distScale;
             if (Math.random() < chance) {
               this.declareWar(world, a, b, cb);
               break;
@@ -1523,8 +2190,8 @@ export class CivSimulation {
     // 1. Validate existing ports & build transport boats
     for (let i = world.ports.length - 1; i >= 0; i--) {
       const port = world.ports[i];
-      const waterIdx = port.y * WORLD_W + port.x;
-      const landIdx = port.landY * WORLD_W + port.landX;
+      const waterIdx = port.y * world.width + port.x;
+      const landIdx = port.landY * world.width + port.landX;
       const waterTile = tiles[waterIdx] as TileType;
       const landTile = tiles[landIdx] as TileType;
 
@@ -1611,6 +2278,23 @@ export class CivSimulation {
       };
       world.ports.push(port);
       k.portCount++;
+      // Humans & Dwarves automatically connect new ports to their city road network!
+      if (k.race === 'human' || k.race === 'dwarf') {
+        let nearestH: House | null = null;
+        let bestD = 36;
+        for (let hIdx = 0; hIdx < world.houses.length; hIdx++) {
+          const hs = world.houses[hIdx];
+          if (hs.kingdomId !== k.id) continue;
+          const d = Math.hypot(hs.x - site.landX, hs.y - site.landY);
+          if (d < bestD) {
+            bestD = d;
+            nearestH = hs;
+          }
+        }
+        if (nearestH) {
+          this.carveRoadBetween(world, site.landX, site.landY, nearestH.x, nearestH.y, cb);
+        }
+      }
       cb.onBuildDust(site.landX + 0.5, site.landY + 0.5, k.color);
       cb.onWaterSplash(site.x + 0.5, site.y + 0.5, 5);
 
@@ -1635,9 +2319,9 @@ export class CivSimulation {
       }
 
       // Ensure boat stays strictly on water tiles
-      const btx = Math.max(0, Math.min(WORLD_W - 1, Math.floor(boat.x)));
-      const bty = Math.max(0, Math.min(WORLD_H - 1, Math.floor(boat.y)));
-      const curTile = tiles[bty * WORLD_W + btx] as TileType;
+      const btx = Math.max(0, Math.min(world.width - 1, Math.floor(boat.x)));
+      const bty = Math.max(0, Math.min(world.height - 1, Math.floor(boat.y)));
+      const curTile = tiles[bty * world.width + btx] as TileType;
       if (!isWaterTile(curTile)) {
         const escape = findNearestWaterTile(world, btx, bty);
         if (escape) {
@@ -1666,8 +2350,9 @@ export class CivSimulation {
         if (boat.missionTimer <= 0 && homePort && missionSearchBudget > 0) {
           missionSearchBudget--;
 
-          // Priority A: Naval Invasion if kingdom is at war!
-          if (kingdom.enemies.length > 0 && kingdom.population >= 4) {
+          // Priority A: Naval Invasion if kingdom is at war (Orcs invade even faster & more eagerly!)
+          const minInvadePop = kingdom.race === 'orc' ? 3 : 4;
+          if (kingdom.enemies.length > 0 && kingdom.population >= minInvadePop) {
             const plan = findNavalInvasionTarget(world, this.islandMap, homePort, kingdom);
             if (plan) {
               boat.mission = 'loading';
@@ -1680,9 +2365,9 @@ export class CivSimulation {
               boat.waypoints = plan.waypoints;
               boat.desiredPassengers = Math.min(
                 5,
-                Math.max(3, Math.floor(kingdom.population * 0.45))
+                Math.max(3, Math.floor(kingdom.population * (kingdom.race === 'orc' ? 0.55 : 0.45)))
               );
-              boat.missionTimer = 9.5;
+              boat.missionTimer = kingdom.race === 'orc' ? 7.5 : 9.5;
               continue;
             }
           }
@@ -1737,7 +2422,7 @@ export class CivSimulation {
         }
 
         boat.missionTimer -= dt;
-        const portIsland = this.islandMap[homePort.landY * WORLD_W + homePort.landX];
+        const portIsland = this.islandMap[homePort.landY * world.width + homePort.landX];
 
         // Summon nearby units on the port's island to come aboard
         const alreadyBoarding = world.entities.filter((u) => u.boardBoatId === boat.id).length;
@@ -1747,7 +2432,7 @@ export class CivSimulation {
             .filter((u) => {
               if (u.kingdomId !== kingdom.id) return false;
               if (u.activity === 'fight' || u.activity === 'board') return false;
-              const uIdx = Math.floor(u.y) * WORLD_W + Math.floor(u.x);
+              const uIdx = Math.floor(u.y) * world.width + Math.floor(u.x);
               if (portIsland > 0 && this.islandMap[uIdx] !== portIsland) return false;
               return true;
             })
@@ -1851,10 +2536,10 @@ export class CivSimulation {
         const step = Math.min(dist, BOAT_SPEED * dt);
         const nx = boat.x + (dx / dist) * step;
         const ny = boat.y + (dy / dist) * step;
-        const ntx = Math.max(0, Math.min(WORLD_W - 1, Math.floor(nx)));
-        const nty = Math.max(0, Math.min(WORLD_H - 1, Math.floor(ny)));
+        const ntx = Math.max(0, Math.min(world.width - 1, Math.floor(nx)));
+        const nty = Math.max(0, Math.min(world.height - 1, Math.floor(ny)));
 
-        if (isWaterTile(tiles[nty * WORLD_W + ntx] as TileType)) {
+        if (isWaterTile(tiles[nty * world.width + ntx] as TileType)) {
           boat.x = nx;
           boat.y = ny;
           // Gentle white water-wake particles behind moving boat
@@ -1938,8 +2623,8 @@ export class CivSimulation {
     boat.targetKingdomId = undefined;
 
     if (homePort) {
-      const btx = Math.max(0, Math.min(WORLD_W - 1, Math.floor(boat.x)));
-      const bty = Math.max(0, Math.min(WORLD_H - 1, Math.floor(boat.y)));
+      const btx = Math.max(0, Math.min(world.width - 1, Math.floor(boat.x)));
+      const bty = Math.max(0, Math.min(world.height - 1, Math.floor(boat.y)));
       const returnPath = findWaterPath(world, btx, bty, homePort.x, homePort.y);
       if (returnPath && returnPath.length > 0) {
         boat.waypoints = returnPath;
@@ -1965,8 +2650,8 @@ export class CivSimulation {
     let dropX = preferX;
     let dropY = preferY;
     const pIdx =
-      Math.max(0, Math.min(WORLD_H - 1, preferY)) * WORLD_W +
-      Math.max(0, Math.min(WORLD_W - 1, preferX));
+      Math.max(0, Math.min(world.height - 1, preferY)) * world.width +
+      Math.max(0, Math.min(world.width - 1, preferX));
 
     if (!isWalkable(world.tiles[pIdx] as TileType, false)) {
       let found = false;
@@ -1975,8 +2660,8 @@ export class CivSimulation {
           for (let dx = -r; dx <= r && !found; dx++) {
             const nx = preferX + dx;
             const ny = preferY + dy;
-            if (nx < 1 || nx >= WORLD_W - 1 || ny < 1 || ny >= WORLD_H - 1) continue;
-            if (isWalkable(world.tiles[ny * WORLD_W + nx] as TileType, false)) {
+            if (nx < 1 || nx >= world.width - 1 || ny < 1 || ny >= world.height - 1) continue;
+            if (isWalkable(world.tiles[ny * world.width + nx] as TileType, false)) {
               dropX = nx;
               dropY = ny;
               found = true;
@@ -1989,8 +2674,8 @@ export class CivSimulation {
     const landed: WorldEntity[] = [];
     for (let i = 0; i < boat.passengers.length; i++) {
       const u = boat.passengers[i];
-      u.x = Math.max(1, Math.min(WORLD_W - 2, dropX + 0.5 + (Math.random() - 0.5) * 1.1));
-      u.y = Math.max(1, Math.min(WORLD_H - 2, dropY + 0.5 + (Math.random() - 0.5) * 1.1));
+      u.x = Math.max(1, Math.min(world.width - 2, dropX + 0.5 + (Math.random() - 0.5) * 1.1));
+      u.y = Math.max(1, Math.min(world.height - 2, dropY + 0.5 + (Math.random() - 0.5) * 1.1));
       u.vx = 0;
       u.vy = 0;
       u.boardBoatId = undefined;
@@ -2057,9 +2742,9 @@ export class CivSimulation {
 
     // Sample every 2nd tile for super-fast territory centroid computation
     const terr = world.territory;
-    for (let y = 0; y < WORLD_H; y += 2) {
-      const row = y * WORLD_W;
-      for (let x = 0; x < WORLD_W; x += 2) {
+    for (let y = 0; y < world.height; y += 2) {
+      const row = y * world.width;
+      for (let x = 0; x < world.width; x += 2) {
         const id = terr[row + x];
         if (id > 0) {
           const rec = map.get(id);

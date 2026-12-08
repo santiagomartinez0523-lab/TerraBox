@@ -9,6 +9,9 @@ class SoundEngine {
   private lastClashTime = 0;
   private lastZombieTime = 0;
   private lastBreathTime = 0;
+  private lastTornadoWindTime = 0;
+  private lastArrowTime = 0;
+  private lastForgeTime = 0;
 
   private ensureContext(): AudioContext | null {
     if (this.muted) return null;
@@ -283,6 +286,141 @@ class SoundEngine {
     gain.connect(ctx.destination);
     osc.start(now);
     osc.stop(now + 0.4);
+  }
+
+  /** Descending whistling bomb drop for Tsar Bomb */
+  public playTsarWhistle(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(1180, now);
+    osc.frequency.exponentialRampToValueAtTime(210, now + 0.62);
+
+    gain.gain.setValueAtTime(0.038, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.64);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.66);
+  }
+
+  /** Colossal deep multi-layered 8-bit nuclear explosion */
+  public playTsarExplosion(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Massive sub-bass shockwave drop
+    const sub = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    sub.type = 'triangle';
+    sub.frequency.setValueAtTime(115, now);
+    sub.frequency.exponentialRampToValueAtTime(20, now + 1.15);
+    subGain.gain.setValueAtTime(0.24, now);
+    subGain.gain.exponentialRampToValueAtTime(0.0001, now + 1.25);
+    sub.connect(subGain);
+    subGain.connect(ctx.destination);
+    sub.start(now);
+    sub.stop(now + 1.28);
+
+    // Harsh retro square detonation punch
+    const punch = ctx.createOscillator();
+    const punchGain = ctx.createGain();
+    punch.type = 'square';
+    punch.frequency.setValueAtTime(140, now);
+    punch.frequency.setValueAtTime(78, now + 0.06);
+    punch.frequency.exponentialRampToValueAtTime(18, now + 0.72);
+    punchGain.gain.setValueAtTime(0.11, now);
+    punchGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.76);
+    punch.connect(punchGain);
+    punchGain.connect(ctx.destination);
+    punch.start(now);
+    punch.stop(now + 0.78);
+
+    // High flash crack + prolonged deep fallout rumble
+    this.playFilteredNoise(ctx, 1800, 'bandpass', 0.12, 0.18);
+    this.playFilteredNoise(ctx, 260, 'lowpass', 0.19, 0.64);
+    window.setTimeout(() => {
+      if (this.muted || !this.ctx) return;
+      this.playFilteredNoise(this.ctx, 180, 'lowpass', 0.12, 0.62);
+    }, 340);
+  }
+
+  /** Swirling retro 8-bit tornado howling wind gust */
+  public playTornadoWind(force = false): void {
+    const nowMs = performance.now();
+    if (!force && nowMs - this.lastTornadoWindTime < 520) return;
+    this.lastTornadoWindTime = nowMs;
+
+    const ctx = this.ensureContext();
+    if (!ctx || !this.noiseBuffer) return;
+    const now = ctx.currentTime;
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.setValueAtTime(3.2, now);
+    const startFreq = 320 + Math.random() * 140;
+    filter.frequency.setValueAtTime(startFreq, now);
+    filter.frequency.exponentialRampToValueAtTime(startFreq * 2.1, now + 0.24);
+    filter.frequency.exponentialRampToValueAtTime(startFreq * 0.8, now + 0.56);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(force ? 0.095 : 0.055, now + 0.12);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.58);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    src.start(now);
+    src.stop(now + 0.6);
+  }
+
+  /** Deep seismic 8-bit tectonic rumble and cracking fault line */
+  public playEarthquakeRumble(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Pulsing low tectonic sawtooth tremors
+    const pulses = [
+      { t: 0, f0: 66, f1: 34, d: 0.36, v: 0.14 },
+      { t: 0.2, f0: 58, f1: 28, d: 0.42, v: 0.12 },
+      { t: 0.45, f0: 52, f1: 24, d: 0.48, v: 0.09 },
+    ];
+    pulses.forEach(({ t, f0, f1, d, v }) => {
+      const start = now + t;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f0, start);
+      osc.frequency.exponentialRampToValueAtTime(f1, start + d);
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(180, start);
+
+      gain.gain.setValueAtTime(v, start);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + d);
+
+      osc.connect(lp);
+      lp.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + d + 0.03);
+    });
+
+    // Rock-fracturing noise bursts
+    this.playFilteredNoise(ctx, 320, 'lowpass', 0.16, 0.58);
+    this.playFilteredNoise(ctx, 980, 'bandpass', 0.075, 0.22);
   }
 
   // ---- Retro 8-bit Chiptune Fanfares ----
@@ -588,6 +726,52 @@ class SoundEngine {
       osc.start(now);
       osc.stop(now + 0.19);
     }
+  }
+
+  /** Crisp 8-bit archer / watchtower bow twang */
+  public playBowTwang(): void {
+    const nowMs = performance.now();
+    if (nowMs - this.lastArrowTime < 140) return;
+    this.lastArrowTime = nowMs;
+
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const pitch = 0.92 + Math.random() * 0.18;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(520 * pitch, now);
+    osc.frequency.exponentialRampToValueAtTime(190 * pitch, now + 0.08);
+    gain.gain.setValueAtTime(0.028, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.1);
+  }
+
+  /** Subtle metallic 8-bit dwarf forge hammer ping */
+  public playForgeClang(): void {
+    const nowMs = performance.now();
+    if (nowMs - this.lastForgeTime < 900) return;
+    this.lastForgeTime = nowMs;
+
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(1180 + Math.random() * 140, now);
+    osc.frequency.exponentialRampToValueAtTime(860, now + 0.09);
+    gain.gain.setValueAtTime(0.018, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.12);
   }
 
   private playFilteredNoise(
